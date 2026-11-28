@@ -1,0 +1,76 @@
+"""Optional forward-pass backend using llama.cpp (via llama-cpp-python).
+
+llama.cpp has hand-written NEON/dotprod kernels that run Q4_K/Q5_K weights
+directly, so on Termux it is usually several times faster than the PyTorch
+engine.  Only the transformer forward pass is delegated: tokenization, chat
+templates, sampling, stop handling and KV-prefix reuse stay in ggufchat, so
+behaviour is identical whichever backend runs.
+
+Install on Termux (builds llama.cpp from source, takes a while):
+    pkg install clang cmake ninja
+    pip install llama-cpp-python
+"""
+import ctypes
+
+import numpy as np
+import torch
+
+
+def available():
+    try:
+        import llama_cpp  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class LlamaCppModel(object):
+    def __init__(self, path, n_ctx, threads, train_ctx=None):
+        import llama_cpp
+        self._lc = llama_cpp
+        n_ctx = int(min(n_ctx, train_ctx or n_ctx))
+        self.llm = llama_cpp.Llama(
+            model_path=path, n_ctx=n_ctx, n_threads=threads, n_threads_batch=threads,
+            n_batch=256, logits_all=False, use_mmap=True, verbose=False)
+        self.n_ctx = self.llm.n_ctx()
+        self.n_vocab = self.llm.n_vocab()
+        self.cached_tokens = []
+        self.backend = {"mode": "llama.cpp", "note": "llama.cpp %s kernels" % getattr(llama_cpp, "__version__", "")}
+
+    def _logits(self):
+        lc = self._lc
+        if hasattr(lc, "llama_get_logits_ith"):
+            ptr = lc.llama_get_logits_ith(self.llm.ctx, -1)
+        else:
+            ptr = lc.llama_get_logits(self.llm.ctx)
+        arr = np.ctypeslib.as_array(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_float)), shape=(self.n_vocab,))
+        return torch.from_numpy(arr.copy())
+
+    def prefill(self, tokens):
+        if len(tokens) > self.n_ctx:
+            raise ValueError("prompt longer than context")
+        old = self.cached_tokens
+        lim = min(len(old), len(tokens) - 1)
+        common = 0
+        while common < lim and old[common] == tokens[common]:
+            common += 1
+        self.llm.n_tokens = common          # eval() drops KV entries past n_tokens
+        self.llm.eval(tokens[common:])
+        self.cached_tokens = list(tokens)
+        return self._logits(), common
+
+    def step(self, token):
+        if len(self.cached_tokens) >= self.n_ctx:
+            raise ValueError("context full")
+        self.llm.eval([token])
+        self.cached_tokens.append(token)
+        return self._logits()
+
+    def weight_bytes(self):
+        return 0
+
+    def close(self):
+        try:
+            self.llm.close()
+        except Exception:
+            pass

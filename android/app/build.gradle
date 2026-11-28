@@ -32,6 +32,7 @@ android {
                 options "--extra-index-url", "https://chaquo.com/pypi-13.1/"
                 install "torch==1.8.1"
                 install "numpy"
+                install "jinja2"    // renders the GGUF's own chat template (optional, pure Python)
             }
         }
     }

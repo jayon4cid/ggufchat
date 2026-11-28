@@ -1,11 +1,20 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# ggufchat Termux setup - local only, nothing here talks to a server
-# after install. This script itself only downloads packages via Termux's
-# own package manager.
+# ggufchat Termux setup. Only this installer touches the network (via pkg/pip);
+# the chat app itself never does.
+#
+#   bash setup_termux.sh              # PyTorch engine (works everywhere)
+#   bash setup_termux.sh --llamacpp   # + llama.cpp backend (much faster, builds from source)
 set -e
 
-echo "== ggufchat Termux setup =="
+WITH_LLAMACPP=0
+for a in "$@"; do
+    case "$a" in
+        --llamacpp) WITH_LLAMACPP=1 ;;
+        *) echo "unknown option: $a"; exit 2 ;;
+    esac
+done
 
+echo "== ggufchat Termux setup =="
 pkg update -y
 pkg install -y python python-numpy
 
@@ -13,18 +22,37 @@ pkg install -y python python-numpy
 if pkg install -y tur-repo 2>/dev/null && pkg install -y python-torch 2>/dev/null; then
     echo "installed python-torch from tur-repo"
 else
-    echo "tur-repo python-torch unavailable; trying pip (CPU wheel)"
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
+    echo "tur-repo python-torch unavailable; trying pip"
+    pip install torch
+fi
+
+# jinja2 renders each model's own chat template (pure Python, small).
+pip install jinja2
+
+if [ "$WITH_LLAMACPP" = 1 ]; then
+    echo "== building llama-cpp-python (compiles llama.cpp; can take 10-30 min) =="
+    pkg install -y clang cmake ninja binutils
+    pip install --no-cache-dir llama-cpp-python || {
+        echo "llama-cpp-python build failed; the PyTorch engine still works."
+    }
 fi
 
 echo "== verifying =="
 python - <<'EOF'
 import numpy, torch
 print("numpy", numpy.__version__)
-print("torch", torch.__version__)
+print("torch", torch.__version__, "| fused int8 kernel:", hasattr(torch, "_weight_int8pack_mm"))
+try:
+    import jinja2; print("jinja2", jinja2.__version__)
+except ImportError:
+    print("jinja2 missing (built-in chat templates will be used)")
+try:
+    import llama_cpp; print("llama-cpp-python", llama_cpp.__version__, "(fast backend active)")
+except Exception:
+    print("llama-cpp-python not installed (PyTorch engine will be used)")
 print("OK")
 EOF
 
 echo
-echo "Done. Run the TUI with:"
-echo "  python tui/chat_tui.py /path/to/model.gguf"
+echo "Done. Run:"
+echo "  python tui/chat_tui.py /path/to/model-Q4_K_M.gguf"

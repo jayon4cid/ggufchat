@@ -1,110 +1,400 @@
+"""Chat session on top of the GGUF engine (used by the TUI and the Android app).
+
+Public API (kept stable for the frontends):
+    load_model(path, **opts) -> info string
+    stream_reply(text, max_new_tokens=None) -> generator of text chunks
+    chat_reply(text, max_new_tokens=None) -> full reply
+    reset(), info(), stats(), set_system(text), configure(**sampling)
+"""
 import codecs
+import datetime
+import json
 import os
+import re
+import time
+import warnings
 
 import torch
 
 import gguf
-import model
+import model as modelmod
 import tokenizer as tokmod
 
-MAX_NEW_TOKENS = 192
+warnings.filterwarnings("ignore", message=".*NumPy array is not writable.*")
+BACKENDS = ("auto", "torch", "llamacpp")
 
-_state = {"model": None, "tok": None, "info": "", "history": []}
+MAX_NEW_TOKENS = 512
+DEFAULT_CTX = 2048
 
 
-def load_model(path):
-    torch.set_grad_enabled(False)
-    torch.set_num_threads(max(1, (os.cpu_count() or 4)))
-    torch.manual_seed(0)
-    kv, weights, quant_counts, n_params = gguf.load_model(path)
-    tok = tokmod.Tokenizer(kv)
-    m = model.Model(kv, weights)
-    m.eval()
-    _state["model"] = m
-    _state["tok"] = tok
-    _state["history"] = []
-    arch = kv.get("general.architecture", b"?")
-    if isinstance(arch, bytes):
-        arch = arch.decode()
-    quants = ", ".join("%s x%d" % (q, c) for q, c in sorted(quant_counts.items()))
-    _state["info"] = "%s | %.1fM params | ctx %d | %s | %s tokenizer" % (
-        arch, n_params / 1e6, m.context_length, quants, tok.kind)
-    return _state["info"]
+class Sampling(object):
+    def __init__(self):
+        self.temperature = 0.7
+        self.top_k = 40
+        self.top_p = 0.95
+        self.min_p = 0.05
+        self.repeat_penalty = 1.1
+        self.repeat_last_n = 64
+        self.seed = None
+
+
+# ---------------------------------------------------------------------------
+# chat templates
+# ---------------------------------------------------------------------------
+
+def _render_jinja(template, messages, bos, eos, enable_thinking):
+    import jinja2  # optional dependency
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    def raise_exception(msg):
+        raise jinja2.exceptions.TemplateError(msg)
+
+    def tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+        return json.dumps(x, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
+
+    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
+                                        extensions=["jinja2.ext.loopcontrols"])
+    env.filters["tojson"] = tojson
+    env.globals["raise_exception"] = raise_exception
+    env.globals["strftime_now"] = lambda fmt: datetime.datetime.now().strftime(fmt)
+    return env.from_string(template).render(
+        messages=messages, add_generation_prompt=True, bos_token=bos, eos_token=eos,
+        enable_thinking=enable_thinking, tools=None, documents=None,
+        date_string=datetime.datetime.now().strftime("%d %b %Y"))
+
+
+def detect_family(template, tok, arch):
+    t = template or ""
+    if "<|im_start|>" in t or (not t and tok.id_of("<|im_start|>") is not None):
+        return "chatml"
+    if "<|start_header_id|>" in t or (not t and tok.id_of("<|start_header_id|>") is not None):
+        return "llama3"
+    if "<start_of_turn>" in t or arch.startswith("gemma"):
+        return "gemma"
+    if "<|assistant|>" in t and "<|end|>" in t or arch == "phi3":
+        return "phi3"
+    if "<|assistant|>" in t:
+        return "zephyr"
+    if "[INST]" in t:
+        return "llama2"
+    return "plain"
+
+
+def _render_builtin(family, messages, tok, enable_thinking):
+    """Hand-written equivalents of the common templates (no jinja2 needed)."""
+    out = []
+    bos = tok.bos_text if tok.bos is not None else ""
+    eos = tok.eos_text
+    sys_msg = messages[0]["content"] if messages and messages[0]["role"] == "system" else None
+    rest = messages[1:] if sys_msg is not None else messages
+    if family == "chatml":
+        for m in messages:
+            out.append("<|im_start|>%s\n%s<|im_end|>\n" % (m["role"], m["content"]))
+        out.append("<|im_start|>assistant\n")
+        if not enable_thinking and tok.id_of("<think>") is not None:
+            out.append("<think>\n\n</think>\n\n")
+    elif family == "llama3":
+        out.append(bos)
+        for m in messages:
+            out.append("<|start_header_id|>%s<|end_header_id|>\n\n%s<|eot_id|>" % (m["role"], m["content"].strip()))
+        out.append("<|start_header_id|>assistant<|end_header_id|>\n\n")
+    elif family == "gemma":
+        out.append(bos)
+        first = True
+        for m in rest:
+            role = "model" if m["role"] == "assistant" else "user"
+            content = m["content"].strip()
+            if first and sys_msg:
+                content = sys_msg.strip() + "\n\n" + content
+            first = False
+            out.append("<start_of_turn>%s\n%s<end_of_turn>\n" % (role, content))
+        out.append("<start_of_turn>model\n")
+    elif family == "phi3":
+        for m in messages:
+            out.append("<|%s|>\n%s<|end|>\n" % (m["role"], m["content"]))
+        out.append("<|assistant|>\n")
+    elif family == "zephyr":
+        for m in messages:
+            out.append("<|%s|>\n%s%s\n" % (m["role"], m["content"], eos))
+        out.append("<|assistant|>\n")
+    elif family == "llama2":
+        sys_prefix = ("<<SYS>>\n%s\n<</SYS>>\n\n" % sys_msg) if sys_msg else ""
+        for m in rest:
+            if m["role"] == "user":
+                out.append("%s[INST] %s%s [/INST]" % (bos, sys_prefix, m["content"].strip()))
+                sys_prefix = ""
+            else:
+                out.append(" %s%s" % (m["content"].strip(), eos))
+    else:
+        if sys_msg:
+            out.append(sys_msg + "\n\n")
+        for m in rest:
+            out.append("%s: %s\n" % ("User" if m["role"] == "user" else "Assistant", m["content"]))
+        out.append("Assistant:")
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# sampling
+# ---------------------------------------------------------------------------
+
+def sample(logits, recent, cfg, gen):
+    logits = logits.float()
+    if cfg.repeat_penalty != 1.0 and recent:
+        ids = torch.tensor(sorted(set(recent[-cfg.repeat_last_n:])), dtype=torch.long)
+        sel = logits[ids]
+        logits[ids] = torch.where(sel > 0, sel / cfg.repeat_penalty, sel * cfg.repeat_penalty)
+    if cfg.temperature <= 0:
+        return int(logits.argmax())
+    k = cfg.top_k if cfg.top_k and cfg.top_k > 0 else logits.numel()
+    vals, idx = torch.topk(logits, min(k, logits.numel()))          # sorted descending
+    probs = torch.softmax(vals, dim=-1)
+    keep = vals.numel()
+    if 0 < cfg.top_p < 1.0:
+        cum = torch.cumsum(probs, dim=-1)
+        keep = min(keep, int((cum < cfg.top_p).sum()) + 1)
+    if cfg.min_p and cfg.min_p > 0:
+        keep = min(keep, max(1, int((probs >= cfg.min_p * probs[0]).sum())))
+    vals = vals[:keep] / cfg.temperature
+    p = torch.softmax(vals, dim=-1)
+    return int(idx[torch.multinomial(p, 1, generator=gen)])
+
+
+# ---------------------------------------------------------------------------
+# session
+# ---------------------------------------------------------------------------
+
+class ChatSession(object):
+    def __init__(self, path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend="auto", log=None):
+        torch.set_grad_enabled(False)
+        nt = int(threads or modelmod.pick_threads())
+        torch.set_num_threads(nt)
+        g = gguf.GGUFFile(path)
+        self.quant = g.check_supported()
+        self.arch = g.get_str("general.architecture")
+        if self.arch not in modelmod.SUPPORTED_ARCHS:
+            raise ValueError("unsupported architecture %r (supported: %s)" % (
+                self.arch, ", ".join(modelmod.SUPPORTED_ARCHS)))
+        self.tok = tokmod.Tokenizer(g)
+        self.n_params = sum(t.numel for t in g.tensors.values())
+        if backend not in BACKENDS:
+            raise ValueError("backend must be one of %s" % ", ".join(BACKENDS))
+        use_lc = backend == "llamacpp" or (backend == "auto" and weights == "auto" and _llamacpp_ok())
+        if use_lc:
+            import llamacpp_backend
+            train_ctx = int(g.kv.get(self.arch + ".context_length", n_ctx))
+            self.model = llamacpp_backend.LlamaCppModel(path, n_ctx, nt, train_ctx)
+            be = self.model.backend
+            mode = "llama.cpp"
+        else:
+            be = modelmod.probe_backend(weights)
+            if be["mode"] == "float" and weights == "auto":
+                # no fused int8 kernel: only keep float weights if they fit in RAM
+                need = self.n_params * torch.tensor([], dtype=be["act"]).element_size()
+                if need > 0.6 * modelmod._mem_available():
+                    be = dict(mode="int8", act=torch.float32, fused=False,
+                              note="int8 weights, dequantized per matmul (low-RAM fallback)")
+            self.model = modelmod.Model(g, n_ctx=n_ctx, backend=be, log=log)
+            mode = "int8" if be["mode"] == "int8" else str(be["act"]).replace("torch.", "")
+        self._stop = False
+        self.template = g.get_str("tokenizer.chat_template") or ""
+        self.family = detect_family(self.template, self.tok, self.arch)
+        self.thinking_model = "<think>" in self.template or self.tok.id_of("<think>") is not None
+        self.enable_thinking = False
+        self.system = self._default_system()
+        self.history = []
+        self.cfg = Sampling()
+        self.gen = torch.Generator()
+        self.gen.manual_seed(int(time.time() * 1000) & 0xFFFFFFFF)
+        self.last = {}
+        self.think_open = self.tok.id_of("<think>")
+        self.think_close = self.tok.id_of("</think>")
+        self._use_jinja = True
+        name = g.get_str("general.name") or os.path.basename(path)
+        self.info = "%s | %s %.2fB | %s | ctx %d | %s | %d thr" % (
+            name, self.arch, self.n_params / 1e9, self.quant, self.model.n_ctx, mode, nt)
+        self.backend_note = be["note"]
+
+    def _default_system(self):
+        # chatml templates often hard-code a default system prompt; reuse it
+        m = re.search(r"<\|im_start\|>system(?:\\n|\n)([^'\"{}<]+?)<\|im_end\|>", self.template)
+        return m.group(1) if m else ""
+
+    def reset(self):
+        self.history = []
+
+    def _messages(self, user_text, history):
+        msgs = []
+        if self.system:
+            msgs.append({"role": "system", "content": self.system})
+        for u, a in history:
+            msgs.append({"role": "user", "content": u})
+            msgs.append({"role": "assistant", "content": a})
+        msgs.append({"role": "user", "content": user_text})
+        return msgs
+
+    def render(self, messages):
+        if self.template and self._use_jinja:
+            try:
+                return _render_jinja(self.template, messages, self.tok.bos_text, self.tok.eos_text,
+                                     self.enable_thinking)
+            except Exception:  # jinja2 missing or template uses unsupported features
+                self._use_jinja = False
+        return _render_builtin(self.family, messages, self.tok, self.enable_thinking)
+
+    def build_prompt(self, user_text, max_new):
+        n_ctx = self.model.n_ctx
+        history = list(self.history)
+        while True:
+            ids = self.tok.encode(self.render(self._messages(user_text, history)))
+            if len(ids) + max_new <= n_ctx or not history:
+                break
+            history = history[1:]                     # drop oldest turn
+        self.history = history
+        if len(ids) + max_new > n_ctx:                # single huge message: keep its tail
+            budget = max(16, n_ctx - max_new)
+            ids = ids[:4] + ids[-(budget - 4):]
+        return ids
+
+    def stream(self, user_text, max_new_tokens=None):
+        max_new = int(max_new_tokens or MAX_NEW_TOKENS)
+        max_new = max(1, min(max_new, self.model.n_ctx // 2))
+        ids = self.build_prompt(user_text, max_new)
+        t0 = time.time()
+        logits, reused = self.model.prefill(ids)
+        t1 = time.time()
+        recent = list(ids[-self.cfg.repeat_last_n:])
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        out_ids = []
+        visible = []
+        in_think = False
+        first = True
+        n_gen = 0
+        self._stop = False
+        for _ in range(max_new):
+            if self._stop:
+                break
+            nxt = sample(logits, recent, self.cfg, self.gen)
+            if nxt in self.tok.eog:
+                break
+            out_ids.append(nxt)
+            recent.append(nxt)
+            n_gen += 1
+            if nxt == self.think_open:
+                in_think = True
+            elif nxt == self.think_close:
+                in_think = False
+            elif not in_think:
+                chunk = dec.decode(self.tok.piece_bytes(nxt))
+                if first and chunk:
+                    chunk = chunk.lstrip()
+                    first = not chunk
+                if chunk:
+                    visible.append(chunk)
+                    yield chunk
+            if len(self.model.cached_tokens) >= self.model.n_ctx:
+                break
+            logits = self.model.step(nxt)
+        tail = dec.decode(b"", True)
+        if tail:
+            visible.append(tail)
+            yield tail
+        t2 = time.time()
+        reply = "".join(visible).strip()
+        self.history.append((user_text, reply))
+        self.last = {
+            "prompt_tokens": len(ids), "reused_tokens": reused, "new_tokens": n_gen,
+            "prefill_s": t1 - t0, "gen_s": t2 - t1,
+            "prefill_tps": (len(ids) - reused) / max(t1 - t0, 1e-6),
+            "gen_tps": n_gen / max(t2 - t1, 1e-6),
+        }
+
+    def stats_line(self):
+        s = self.last
+        if not s:
+            return ""
+        return "prompt %d tok (%d cached) %.1f tok/s | gen %d tok %.1f tok/s" % (
+            s["prompt_tokens"], s["reused_tokens"], s["prefill_tps"], s["new_tokens"], s["gen_tps"])
+
+
+# ---------------------------------------------------------------------------
+# module-level API used by the frontends
+# ---------------------------------------------------------------------------
+
+_session = [None]
+
+
+def _llamacpp_ok():
+    if os.environ.get("GGUFCHAT_BACKEND") == "torch":
+        return False
+    try:
+        import llamacpp_backend
+        return llamacpp_backend.available()
+    except Exception:
+        return False
+
+
+def load_model(path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend=None, log=None):
+    backend = backend or os.environ.get("GGUFCHAT_BACKEND", "auto")
+    old = _session[0]
+    _session[0] = None            # free the previous model before loading
+    if old is not None and hasattr(old.model, "close"):
+        old.model.close()
+    del old
+    _session[0] = ChatSession(path, n_ctx=int(n_ctx), weights=weights, threads=threads,
+                              backend=backend, log=log)
+    return _session[0].info
+
+
+def stop():
+    """Ask a running stream_reply() to finish after the current token."""
+    if _session[0] is not None:
+        _session[0]._stop = True
+
+
+def _need():
+    if _session[0] is None:
+        raise RuntimeError("no model loaded")
+    return _session[0]
+
+
+def session():
+    return _session[0]
 
 
 def reset():
-    _state["history"] = []
+    if _session[0] is not None:
+        _session[0].reset()
 
 
 def info():
-    return _state["info"]
+    return _session[0].info if _session[0] is not None else ""
 
 
-def _stop_ids(tok):
-    ids = set()
-    for piece in ("<|im_end|>", "</s>", "<end_of_turn>", "end_of_turn", "###", "User:"):
-        i = tok.id_of(piece)
-        if i is not None:
-            ids.add(i)
-    if tok.eos is not None:
-        ids.add(tok.eos)
-    return ids
+def stats():
+    return _session[0].stats_line() if _session[0] is not None else ""
 
 
-def _build_prompt(tok, user_text):
-    if tok.has("<|im_start|>"):
-        s = ""
-        for u, a in _state["history"]:
-            s += "<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n%s<|im_end|>\n" % (u, a)
-        s += "<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n" % user_text
-        return s
-    s = ""
-    for u, a in _state["history"]:
-        s += "User: %s\nAssistant: %s\n\n" % (u, a)
-    s += "User: %s\nAssistant:" % user_text
-    return s
+def set_system(text):
+    _need().system = text or ""
 
 
-def stream_reply(user_text, max_new_tokens=MAX_NEW_TOKENS):
-    m = _state["model"]
-    tok = _state["tok"]
-    if m is None:
-        raise RuntimeError("no model loaded")
-    prompt = _build_prompt(tok, user_text)
-    ids = tok.encode(prompt)
-    if tok.kind == "llama" and tok.bos is not None:
-        ids = [tok.bos] + ids
-    budget = m.context_length - max_new_tokens
-    if budget < 64:
-        budget = 64
-    if len(ids) > budget:
-        ids = ids[-budget:]
-    stop_ids = _stop_ids(tok)
-    caches = m.new_cache(len(ids) + max_new_tokens)
-    tokens = torch.tensor([ids], dtype=torch.long)
-    logits = m(tokens, 0, caches)
-    out = []
-    pos = len(ids)
-    nxt = int(logits[0, -1].argmax().item())
-    dec = codecs.getincrementaldecoder("utf-8")("replace")
-    for _ in range(max_new_tokens):
-        if nxt in stop_ids:
-            break
-        out.append(nxt)
-        chunk = dec.decode(tok.decode_piece_bytes(nxt))
-        if chunk:
-            yield chunk
-        logits = m(torch.tensor([[nxt]], dtype=torch.long), pos, caches)
-        pos += 1
-        nxt = int(logits[0, -1].argmax().item())
-    tail = dec.decode(b"", True)
-    if tail:
-        yield tail
-    text = tok.decode(out)
-    if len(_state["history"]) >= 8:
-        _state["history"] = _state["history"][-4:]
-    _state["history"].append((user_text, text))
+def configure(**kw):
+    s = _need()
+    for k, v in kw.items():
+        if k == "thinking":
+            s.enable_thinking = bool(v)
+        elif hasattr(s.cfg, k):
+            setattr(s.cfg, k, type(getattr(s.cfg, k))(v) if getattr(s.cfg, k) is not None else v)
+        else:
+            raise ValueError("unknown setting %r" % k)
+        if k == "seed" and v is not None:
+            s.gen.manual_seed(int(v))
 
 
-def chat_reply(user_text, max_new_tokens=MAX_NEW_TOKENS):
-    return "".join(stream_reply(user_text, max_new_tokens))
+def stream_reply(user_text, max_new_tokens=None):
+    return _need().stream(user_text, max_new_tokens)
+
+
+def chat_reply(user_text, max_new_tokens=None):
+    return "".join(stream_reply(user_text, max_new_tokens)).strip()
