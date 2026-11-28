@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GGUF Chat</string>
+    <string name="no_model">No model loaded. Tap "Load model" to pick a .gguf file.</string>
+    <string name="importing">Importing model file…</string>
+    <string name="loading">Loading model into PyTorch… (this can take a while)</string>
+    <string name="model_ready">Model loaded. Say something.</string>
+    <string name="load_failed">Load failed: %1$s</string>
+    <string name="generating">Generating… (all on-device)</string>
+    <string name="idle">Idle</string>
+    <string name="input_hint">Message</string>
+    <string name="load_model">Load model</string>
+    <string name="send">Send</string>
+</resources>
