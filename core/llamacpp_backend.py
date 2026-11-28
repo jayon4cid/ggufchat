@@ -11,6 +11,7 @@ Install on Termux (builds llama.cpp from source, takes a while):
     pip install llama-cpp-python
 """
 import ctypes
+import os
 
 import numpy as np
 import torch
@@ -24,10 +25,33 @@ def available():
         return False
 
 
+_SILENT = []
+
+
+def _silence(llama_cpp):
+    """llama.cpp prints some warnings to stderr even with verbose=False, which
+    corrupts the curses screen.  Route its log to a no-op (load errors still
+    surface as Python exceptions)."""
+    if _SILENT:
+        return
+    try:
+        import llama_cpp._logger  # noqa: F401  (installs its callback first)
+    except Exception:
+        pass
+    try:
+        cb = llama_cpp.llama_log_callback(lambda level, text, user_data: None)
+        llama_cpp.llama_log_set(cb, ctypes.c_void_p(0))
+        _SILENT.append(cb)       # keep the ctypes callback alive
+    except Exception:
+        pass
+
+
 class LlamaCppModel(object):
     def __init__(self, path, n_ctx, threads, train_ctx=None):
         import llama_cpp
         self._lc = llama_cpp
+        if not os.environ.get("GGUFCHAT_LLAMA_LOG"):
+            _silence(llama_cpp)
         n_ctx = int(min(n_ctx, train_ctx or n_ctx))
         self.llm = llama_cpp.Llama(
             model_path=path, n_ctx=n_ctx, n_threads=threads, n_threads_batch=threads,

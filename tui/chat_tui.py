@@ -20,6 +20,7 @@ import queue
 import sys
 import threading
 import time
+import unicodedata
 
 _CORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core")
 sys.path.insert(0, os.path.abspath(_CORE))
@@ -45,6 +46,9 @@ def parse_args(argv=None):
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--system", default=None, help="system prompt")
     ap.add_argument("--think", action="store_true", help="enable reasoning for thinking models")
+    ap.add_argument("--cache", nargs="?", const="~/.cache/ggufchat", default=None, metavar="DIR",
+                    help="torch backend: keep converted weights on disk for fast reloads "
+                         "(uses ~1 byte/param of storage; default dir ~/.cache/ggufchat)")
     ap.add_argument("--plain", action="store_true", help="line-mode chat without curses")
     a = ap.parse_args(argv)
     if a.max_tokens_pos:
@@ -54,7 +58,7 @@ def parse_args(argv=None):
 
 def load(args, log=None):
     info = chat.load_model(args.model, n_ctx=args.ctx, weights=args.weights, threads=args.threads,
-                           backend=args.backend, log=log)
+                           backend=args.backend, log=log, cache_dir=args.cache)
     if args.temp is not None:
         chat.configure(temperature=args.temp)
     if args.seed is not None:
@@ -132,6 +136,12 @@ def run_plain(args):
 # curses mode
 # ---------------------------------------------------------------------------
 
+def _width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
 class Screen(object):
     def __init__(self, stdscr, curses):
         self.c = curses
@@ -162,14 +172,31 @@ class Screen(object):
         self.view_off = 0
 
     def wrap(self, text):
+        """Wrap by terminal columns (CJK/emoji take 2), preferring spaces."""
         out = []
-        w = max(1, self.cols - 1)
+        w = max(2, self.cols - 1)
         for raw in text.split("\n"):
-            if not raw:
-                out.append("")
-            while raw:
-                out.append(raw[:w])
-                raw = raw[w:]
+            line, col, last_space = "", 0, -1
+            for ch in raw:
+                cw = _width(ch)
+                if col + cw > w and ch == " ":
+                    out.append(line)
+                    line, col, last_space = "", 0, -1
+                    continue
+                if col + cw > w:
+                    if last_space > 0 and last_space > len(line) // 2:
+                        out.append(line[:last_space])
+                        line = line[last_space + 1:]
+                    else:
+                        out.append(line)
+                        line = ""
+                    col = sum(_width(c) for c in line)
+                    last_space = line.rfind(" ")
+                line += ch
+                col += cw
+                if ch == " ":
+                    last_space = len(line) - 1
+            out.append(line)
         return out
 
     def draw(self, status, sub):
@@ -266,6 +293,10 @@ def run_curses(stdscr, args):
         except queue.Empty:
             pass
 
+        if state["busy"] and state["loaded"]:
+            ph = getattr(chat.session(), "phase", "")
+            sub = "thinking... (Esc to stop)" if ph == "thinking" else (
+                "reading prompt..." if ph == "prompt" else "generating... (Esc to stop)")
         scr.draw(status, sub)
         kind, text = scr.key()
         if kind == "esc":
@@ -293,7 +324,6 @@ def run_curses(stdscr, args):
         gen_idx = scr.push("Assistant: ")
         gen_text = ""
         state["busy"] = True
-        sub = "generating... (Esc to stop)"
 
         def gen(t=cmd):
             try:

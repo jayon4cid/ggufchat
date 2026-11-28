@@ -165,7 +165,8 @@ def sample(logits, recent, cfg, gen):
 # ---------------------------------------------------------------------------
 
 class ChatSession(object):
-    def __init__(self, path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend="auto", log=None):
+    def __init__(self, path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend="auto", log=None,
+                 cache_dir=None):
         torch.set_grad_enabled(False)
         nt = int(threads or modelmod.pick_threads())
         torch.set_num_threads(nt)
@@ -194,9 +195,11 @@ class ChatSession(object):
                 if need > 0.6 * modelmod._mem_available():
                     be = dict(mode="int8", act=torch.float32, fused=False,
                               note="int8 weights, dequantized per matmul (low-RAM fallback)")
-            self.model = modelmod.Model(g, n_ctx=n_ctx, backend=be, log=log)
+            self.model = modelmod.Model(g, n_ctx=n_ctx, backend=be, log=log,
+                                        cache_dir=cache_dir or os.environ.get("GGUFCHAT_CACHE"))
             mode = "int8" if be["mode"] == "int8" else str(be["act"]).replace("torch.", "")
         self._stop = False
+        self.phase = "idle"
         self.template = g.get_str("tokenizer.chat_template") or ""
         self.family = detect_family(self.template, self.tok, self.arch)
         self.thinking_model = "<think>" in self.template or self.tok.id_of("<think>") is not None
@@ -223,14 +226,23 @@ class ChatSession(object):
     def reset(self):
         self.history = []
 
+    def _clean(self, text):
+        """Stop typed control-token text (e.g. "<|im_end|>") from becoming a real
+        control token and breaking the chat structure: a zero-width space after
+        its first character keeps it visible but plain text."""
+        rx = self.tok._special_re
+        if rx is None:
+            return text
+        return rx.sub(lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
+
     def _messages(self, user_text, history):
         msgs = []
         if self.system:
-            msgs.append({"role": "system", "content": self.system})
+            msgs.append({"role": "system", "content": self._clean(self.system)})
         for u, a in history:
-            msgs.append({"role": "user", "content": u})
-            msgs.append({"role": "assistant", "content": a})
-        msgs.append({"role": "user", "content": user_text})
+            msgs.append({"role": "user", "content": self._clean(u)})
+            msgs.append({"role": "assistant", "content": self._clean(a)})
+        msgs.append({"role": "user", "content": self._clean(user_text)})
         return msgs
 
     def render(self, messages):
@@ -243,71 +255,109 @@ class ChatSession(object):
         return _render_builtin(self.family, messages, self.tok, self.enable_thinking)
 
     def build_prompt(self, user_text, max_new):
-        n_ctx = self.model.n_ctx
+        """Returns (token ids, rendered prompt text) that fit n_ctx - max_new."""
+        budget = self.model.n_ctx - max_new
         history = list(self.history)
         while True:
-            ids = self.tok.encode(self.render(self._messages(user_text, history)))
-            if len(ids) + max_new <= n_ctx or not history:
+            text = self.render(self._messages(user_text, history))
+            ids = self.tok.encode(text)
+            if len(ids) <= budget or not history:
                 break
             history = history[1:]                     # drop oldest turn
         self.history = history
-        if len(ids) + max_new > n_ctx:                # single huge message: keep its tail
-            budget = max(16, n_ctx - max_new)
-            ids = ids[:4] + ids[-(budget - 4):]
-        return ids
+        # A single message that is still too long: shorten the *message* (keep
+        # its end, which usually holds the question) and re-render, so the
+        # template's turn markers stay intact.
+        tries = 0
+        while len(ids) > budget and user_text and tries < 8:
+            over = len(ids) - budget
+            keep = max(0, len(user_text) - int(over * len(user_text) / max(1, len(ids)) * 1.5) - 16)
+            user_text = user_text[len(user_text) - keep:] if keep else ""
+            text = self.render(self._messages(user_text, history))
+            ids = self.tok.encode(text)
+            tries += 1
+        if len(ids) > budget:
+            raise ValueError("system prompt is too long for the %d-token context" % self.model.n_ctx)
+        return ids, text
+
+    def _stop_strings(self):
+        if self.family == "plain":
+            return ["\nUser:", "\nUSER:"]
+        return []
 
     def stream(self, user_text, max_new_tokens=None):
         max_new = int(max_new_tokens or MAX_NEW_TOKENS)
         max_new = max(1, min(max_new, self.model.n_ctx // 2))
-        ids = self.build_prompt(user_text, max_new)
+        ids, prompt = self.build_prompt(user_text, max_new)
+        self._stop = False
+        self.phase = "prompt"
         t0 = time.time()
         logits, reused = self.model.prefill(ids)
         t1 = time.time()
         recent = list(ids[-self.cfg.repeat_last_n:])
         dec = codecs.getincrementaldecoder("utf-8")("replace")
-        out_ids = []
         visible = []
-        in_think = False
+        # templates of reasoning models may open <think> in the prompt itself
+        in_think = prompt.rfind("<think>") > prompt.rfind("</think>")
+        self.phase = "thinking" if in_think else "answering"
+        stops = self._stop_strings()
+        hold = ""            # text withheld because it may start a stop string
+        hit_stop = False
         first = True
         n_gen = 0
-        self._stop = False
-        for _ in range(max_new):
-            if self._stop:
-                break
-            nxt = sample(logits, recent, self.cfg, self.gen)
-            if nxt in self.tok.eog:
-                break
-            out_ids.append(nxt)
-            recent.append(nxt)
-            n_gen += 1
-            if nxt == self.think_open:
-                in_think = True
-            elif nxt == self.think_close:
-                in_think = False
-            elif not in_think:
-                chunk = dec.decode(self.tok.piece_bytes(nxt))
-                if first and chunk:
-                    chunk = chunk.lstrip()
-                    first = not chunk
-                if chunk:
-                    visible.append(chunk)
-                    yield chunk
-            if len(self.model.cached_tokens) >= self.model.n_ctx:
-                break
-            logits = self.model.step(nxt)
-        tail = dec.decode(b"", True)
-        if tail:
-            visible.append(tail)
-            yield tail
-        t2 = time.time()
-        reply = "".join(visible).strip()
-        self.history.append((user_text, reply))
-        self.last = {
-            "prompt_tokens": len(ids), "reused_tokens": reused, "new_tokens": n_gen,
-            "prefill_s": t1 - t0, "gen_s": t2 - t1,
-            "prefill_tps": (len(ids) - reused) / max(t1 - t0, 1e-6),
-            "gen_tps": n_gen / max(t2 - t1, 1e-6),
-        }
+        try:
+            for _ in range(max_new):
+                if self._stop:
+                    break
+                nxt = sample(logits, recent, self.cfg, self.gen)
+                if nxt in self.tok.eog:
+                    break
+                recent.append(nxt)
+                n_gen += 1
+                if nxt == self.think_open:
+                    in_think = True
+                    self.phase = "thinking"
+                elif nxt == self.think_close:
+                    in_think = False
+                    self.phase = "answering"
+                elif not in_think:
+                    chunk = dec.decode(self.tok.piece_bytes(nxt))
+                    if first and chunk:
+                        chunk = chunk.lstrip()
+                        first = not chunk
+                    if chunk and stops:
+                        hold += chunk
+                        hit = min([i for i in (hold.find(x) for x in stops) if i >= 0] or [-1])
+                        if hit >= 0:
+                            chunk, hold = hold[:hit], ""
+                            hit_stop = True
+                        else:
+                            keep = max([k for x in stops for k in range(1, len(x))
+                                        if hold.endswith(x[:k])] or [0])
+                            chunk, hold = hold[:len(hold) - keep], hold[len(hold) - keep:]
+                    if chunk:
+                        visible.append(chunk)
+                        yield chunk
+                if hit_stop or len(self.model.cached_tokens) >= self.model.n_ctx:
+                    break
+                logits = self.model.step(nxt)
+            tail = dec.decode(b"", True) + hold
+            if tail and not in_think:
+                visible.append(tail)
+                yield tail
+        finally:
+            # runs even if the consumer abandons the generator mid-reply
+            t2 = time.time()
+            self.phase = "idle"
+            reply = "".join(visible).strip()
+            if reply:
+                self.history.append((user_text, reply))
+            self.last = {
+                "prompt_tokens": len(ids), "reused_tokens": reused, "new_tokens": n_gen,
+                "prefill_s": t1 - t0, "gen_s": t2 - t1,
+                "prefill_tps": (len(ids) - reused) / max(t1 - t0, 1e-6),
+                "gen_tps": n_gen / max(t2 - t1, 1e-6),
+            }
 
     def stats_line(self):
         s = self.last
@@ -334,7 +384,7 @@ def _llamacpp_ok():
         return False
 
 
-def load_model(path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend=None, log=None):
+def load_model(path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend=None, log=None, cache_dir=None):
     backend = backend or os.environ.get("GGUFCHAT_BACKEND", "auto")
     old = _session[0]
     _session[0] = None            # free the previous model before loading
@@ -342,7 +392,7 @@ def load_model(path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend=No
         old.model.close()
     del old
     _session[0] = ChatSession(path, n_ctx=int(n_ctx), weights=weights, threads=threads,
-                              backend=backend, log=log)
+                              backend=backend, log=log, cache_dir=cache_dir)
     return _session[0].info
 
 

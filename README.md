@@ -77,7 +77,14 @@ numerical differences:
    - Loading reads bounded chunks (no full-file mmap), keeping peak RAM low.
    - Without the fused kernel (old torch), weights stay float if they fit in
      RAM, otherwise int8 dequantized per matmul (slow but works).
-3. Both backends: fp16 **KV cache reused across turns** - a follow-up message
+   - Q/K/V and gate/up projections are stacked into single matrices at load
+     (fewer, larger matmuls; exact thanks to per-row scales).
+   - KV cache kept in fp32 when it fits in 512 MB (no per-step conversion,
+     faster at long context), fp16 otherwise (`GGUFCHAT_KV=f16|f32`).
+   - `--cache` stores the converted int8 weights on disk: a 1B model then
+     loads in ~2 s instead of ~9 s (costs ~1 byte/param of storage; delete
+     `~/.cache/ggufchat` to reclaim it).
+3. Both backends: **KV cache reused across turns** - a follow-up message
    only processes its new tokens; GQA without K/V copies; uses only the fast
    cores on big.LITTLE phones (`GGUFCHAT_THREADS` to override).
 
@@ -104,7 +111,8 @@ quantizes activations to 8 bits, so it is not an exact reference either.
 
 Speed (decode tok/s, PyTorch int8 backend, 4 threads): Qwen2.5-0.5B ~25,
 Qwen3-0.6B ~20, Llama-3.2-1B ~15, Gemma-3-1B ~13, Llama-3.2-3B Q5_K_M ~7,
-Phi-3.5-mini ~6. llama.cpp backend on Llama-3.2-1B: ~25 tok/s.
+Phi-3.5-mini ~6; prompt processing ~220 tok/s on Llama-3.2-1B.
+llama.cpp backend on Llama-3.2-1B: ~25 tok/s.
 Peak RAM: Llama-3.2-1B 1.6 GB, Llama-3.2-3B Q5_K_M 3.6 GB.
 
 ## Termux TUI
@@ -133,6 +141,7 @@ Options (`python tui/chat_tui.py -h`):
 --temp 0.7            0 = greedy/deterministic
 --system "..."        system prompt
 --think               reasoning on for thinking models (Qwen3)
+--cache [DIR]         keep converted weights on disk for fast reloads
 --plain               line-mode chat, no curses
 ```
 
@@ -144,7 +153,15 @@ Sampling defaults: temperature 0.7, top-k 40, top-p 0.95, min-p 0.05,
 repeat penalty 1.1 over the last 64 tokens.
 
 Environment variables: `GGUFCHAT_BACKEND`, `GGUFCHAT_WEIGHTS`,
-`GGUFCHAT_THREADS`, `GGUFCHAT_MAX_GB`.
+`GGUFCHAT_THREADS`, `GGUFCHAT_MAX_GB`, `GGUFCHAT_KV`, `GGUFCHAT_CACHE`
+(weight cache dir), `GGUFCHAT_LLAMA_LOG=1` (show llama.cpp's own log).
+
+Chat details: control-token text typed by the user (e.g. `<|im_end|>`) is
+neutralized so it cannot break the conversation format; a message too long
+for the context is shortened (keeping its end) instead of cutting the
+template apart; the oldest turns are dropped when the history no longer fits.
+For reasoning models the `<think>` section is hidden and the status line shows
+"thinking...".
 
 ## Android app
 

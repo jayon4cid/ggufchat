@@ -195,6 +195,7 @@ class Linear(object):
             s = torch.empty(rows)
             self.w = None
         else:
+            self.q = self.s = None
             self.w = torch.empty(rows, cols, dtype=self.act)
         r = 0
         for w in chunks:
@@ -230,6 +231,19 @@ class Linear(object):
             return self.w[idx].float()
         return self.q[idx].float() * self.s[idx].float()[..., None]
 
+    def state(self):
+        return {"q": self.q, "s": self.s, "w": self.w, "b": self.b}
+
+    @classmethod
+    def from_state(cls, st, be):
+        self = cls.__new__(cls)
+        self.act = be["act"]
+        self.fused = be["fused"]
+        self.convert = be.get("prefill_convert", False)
+        self.q, self.s, self.w, self.b = st["q"], st["s"], st["w"], st["b"]
+        self.out_features = (self.w if self.w is not None else self.q).shape[0]
+        return self
+
     def nbytes(self):
         if self.w is not None:
             return self.w.numel() * self.w.element_size()
@@ -261,7 +275,7 @@ def _s(g, key, default=None):
 
 
 class Model(object):
-    def __init__(self, g, n_ctx=2048, backend=None, log=None):
+    def __init__(self, g, n_ctx=2048, backend=None, log=None, cache_dir=None):
         log = log or (lambda m: None)
         t0 = time.time()
         kv = g.kv
@@ -341,17 +355,51 @@ class Model(object):
         def vec(name):
             return gguf.read_tensor(g, T[name]).float() if name in T else None
 
-        def lin(name, row0=0, row1=None, permute_heads=None, bias=None):
-            info = need(name)
-            if row1 is None:
-                row1 = info.shape[0]
-            cols = info.shape[1]
-            if permute_heads:
-                w = self._unpermute_rows(gguf.read_tensor(g, info, row0, row1), permute_heads)
-                if bias is not None:
-                    bias = self._unpermute_rows(bias[:, None], permute_heads)[:, 0]
-                return Linear([w], row1 - row0, cols, bias, be)
-            return Linear(self._row_chunks(g, info, row0, row1), row1 - row0, cols, bias, be)
+        cache_file = self._cache_file(g, be, cache_dir)
+        cached = {}
+        if cache_file and os.path.exists(cache_file):
+            try:
+                cached = torch.load(cache_file)
+                log("using converted-weight cache")
+            except Exception:
+                cached = {}
+        states = {}
+
+        def lin(*parts):
+            """Linear from one or more row ranges stacked vertically.
+
+            part = (name, row0, row1, permute_spec, bias); row1 None = all rows.
+            Stacking (e.g. Q|K|V or gate|up) gives one matmul instead of 2-3;
+            per-row int8 scales keep the concatenation exact.
+            """
+            key = ";".join("%s:%s:%s" % (pt[0], pt[1], pt[2]) for pt in parts)
+            if key in cached:
+                lin_ = Linear.from_state(cached[key], be)
+                states[key] = cached[key]
+                return lin_
+            chunks, biases, rows, cols = [], [], 0, None
+            any_bias = any(pt[4] is not None for pt in parts)
+            for name, row0, row1, perm, bias in parts:
+                info = need(name)
+                row1 = info.shape[0] if row1 is None else row1
+                cols = info.shape[1]
+                n = row1 - row0
+                if perm:
+                    chunks.append([self._unpermute_rows(gguf.read_tensor(g, info, row0, row1), perm)])
+                    if bias is not None:
+                        bias = self._unpermute_rows(bias[:, None], perm)[:, 0]
+                else:
+                    chunks.append(self._row_chunks(g, info, row0, row1))
+                if any_bias:
+                    biases.append(bias if bias is not None else torch.zeros(n))
+                rows += n
+            flat = (c for group in chunks for c in group)
+            lin_ = Linear(flat, rows, cols, torch.cat(biases) if any_bias else None, be)
+            states[key] = lin_.state()
+            return lin_
+
+        def one(name, bias=None):
+            return lin((name, 0, None, None, bias))
 
         # llama GGUFs store q/k rows in the interleaved (GPT-J) RoPE order;
         # reorder once so every arch can use the cheaper half-split rotation.
@@ -366,26 +414,22 @@ class Model(object):
             L.post_ffn_norm = vec(b + "post_ffw_norm.weight")
             L.q_norm = vec(b + "attn_q_norm.weight")
             L.k_norm = vec(b + "attn_k_norm.weight")
-            if b + "attn_qkv.weight" in T:                         # phi3 fused qkv
-                qd, kd = nh * hd, nkv * hd
-                L.q = lin(b + "attn_qkv.weight", 0, qd)
-                L.k = lin(b + "attn_qkv.weight", qd, qd + kd)
-                L.v = lin(b + "attn_qkv.weight", qd + kd, qd + 2 * kd)
+            if b + "attn_qkv.weight" in T:                         # phi3: already fused
+                L.qkv = one(b + "attn_qkv.weight", vec(b + "attn_qkv.bias"))
             else:
                 ph = (nh, hd, self.n_rot) if interleaved else None
                 pk = (nkv, hd, self.n_rot) if interleaved else None
-                L.q = lin(b + "attn_q.weight", permute_heads=ph, bias=vec(b + "attn_q.bias"))
-                L.k = lin(b + "attn_k.weight", permute_heads=pk, bias=vec(b + "attn_k.bias"))
-                L.v = lin(b + "attn_v.weight", bias=vec(b + "attn_v.bias"))
-            L.o = lin(b + "attn_output.weight", bias=vec(b + "attn_output.bias"))
+                L.qkv = lin((b + "attn_q.weight", 0, None, ph, vec(b + "attn_q.bias")),
+                            (b + "attn_k.weight", 0, None, pk, vec(b + "attn_k.bias")),
+                            (b + "attn_v.weight", 0, None, None, vec(b + "attn_v.bias")))
+            L.o = one(b + "attn_output.weight", vec(b + "attn_output.bias"))
             if b + "ffn_gate.weight" in T:
-                L.gate = lin(b + "ffn_gate.weight")
-                L.up = lin(b + "ffn_up.weight")
-            else:                                                   # phi3 fused gate|up
-                n_ff = need(b + "ffn_up.weight").shape[0] // 2
-                L.gate = lin(b + "ffn_up.weight", 0, n_ff)
-                L.up = lin(b + "ffn_up.weight", n_ff, 2 * n_ff)
-            L.down = lin(b + "ffn_down.weight")
+                L.gate_up = lin((b + "ffn_gate.weight", 0, None, None, None),
+                                (b + "ffn_up.weight", 0, None, None, None))
+            else:                                                   # phi3: up holds gate|up
+                L.gate_up = one(b + "ffn_up.weight")
+            L.n_ff = L.gate_up.out_features // 2
+            L.down = one(b + "ffn_down.weight")
             self.layers.append(L)
             if i == 0 or (i + 1) % 8 == 0:
                 log("loading layers %d/%d" % (i + 1, self.n_layers))
@@ -393,20 +437,46 @@ class Model(object):
         emb = need("token_embd.weight")
         self.vocab = emb.shape[0]
         if "output.weight" in T:
-            self.head = lin("output.weight")
+            self.head = one("output.weight")
             self._embed_info = emb                                  # rows read from mmap
             self._g = g
         else:
-            self.head = Linear(self._row_chunks(g, emb, 0, emb.shape[0]), emb.shape[0], emb.shape[1], None, be)
+            self.head = lin(("token_embd.weight", 0, None, None, None))
             self._embed_info = None
-        self.kv_dtype = torch.float16
+        # fp32 KV avoids converting the whole cache every decode step (~2x
+        # faster attention at long context); fall back to fp16 when large.
+        kv_env = os.environ.get("GGUFCHAT_KV")
+        f32_bytes = 2 * self.n_layers * self.nkv * self.n_ctx * self.hd * 4
+        if kv_env in ("f16", "f32"):
+            self.kv_dtype = torch.float32 if kv_env == "f32" else torch.float16
+        else:
+            self.kv_dtype = torch.float32 if f32_bytes <= 512 * 1024 ** 2 else torch.float16
         shape = (self.nkv, self.n_ctx, self.hd)
         self.cache_k = [torch.zeros(shape, dtype=self.kv_dtype) for _ in range(self.n_layers)]
         self.cache_v = [torch.zeros(shape, dtype=self.kv_dtype) for _ in range(self.n_layers)]
         self.cached_tokens = []          # tokens whose K/V are valid in cache[:len]
+        if cache_file and len(cached) != len(states):
+            try:
+                os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+                tmp = cache_file + ".tmp"
+                torch.save(states, tmp)
+                os.replace(tmp, cache_file)
+                log("saved converted-weight cache")
+            except OSError:
+                pass
         self.load_seconds = time.time() - t0
 
     # -- load helpers -------------------------------------------------------
+    @staticmethod
+    def _cache_file(g, be, cache_dir):
+        """Converted weights depend on the file and on the chosen kernel setup."""
+        if not cache_dir:
+            return None
+        st = os.stat(g.path)
+        tag = "%s-%d-%d-%s-%s-%d-v1" % (os.path.basename(g.path), st.st_size, int(st.st_mtime),
+                                       be["mode"], _dtname(be["act"]), int(be["fused"]))
+        return os.path.join(os.path.expanduser(cache_dir), tag + ".pt")
+
     @staticmethod
     def _row_chunks(g, info, row0, row1, chunk_bytes=32 * 1024 * 1024):
         """Yield float32 row blocks (bounded size keeps peak RAM low on phones)."""
@@ -434,12 +504,12 @@ class Model(object):
     def weight_bytes(self):
         n = 0
         for L in self.layers:
-            for lin in (L.q, L.k, L.v, L.o, L.gate, L.up, L.down):
+            for lin in (L.qkv, L.o, L.gate_up, L.down):
                 n += lin.nbytes()
         return n + self.head.nbytes()
 
     def kv_bytes(self):
-        return 2 * self.n_layers * self.nkv * self.n_ctx * self.hd * 2
+        return 2 * self.n_layers * self.nkv * self.n_ctx * self.hd * self.cache_k[0].element_size()
 
     # -- forward ------------------------------------------------------------
     def embed(self, tokens):
@@ -464,9 +534,11 @@ class Model(object):
     def _attention(self, i, L, h, pos0):
         t = h.shape[0]
         nh, nkv, hd = self.nh, self.nkv, self.hd
-        q = L.q(h).view(t, nh, hd)
-        k = L.k(h).view(t, nkv, hd)
-        v = L.v(h).view(t, nkv, hd)
+        qkv = L.qkv(h)
+        qd, kd = nh * hd, nkv * hd
+        q = qkv[:, :qd].reshape(t, nh, hd)
+        k = qkv[:, qd:qd + kd].reshape(t, nkv, hd)
+        v = qkv[:, qd + kd:].reshape(t, nkv, hd)
         if L.q_norm is not None:
             q = rms_norm(q, L.q_norm, self.eps)
             k = rms_norm(k, L.k_norm, self.eps)
@@ -483,8 +555,10 @@ class Model(object):
         start = 0
         if win is not None and t == 1:
             start = max(0, end - win)
-        kk = ck[:, start:end].float()                       # (nkv, Lk, hd)
-        vv = cv[:, start:end].float()
+        kk = ck[:, start:end]                               # (nkv, Lk, hd)
+        vv = cv[:, start:end]
+        if kk.dtype != torch.float32:
+            kk, vv = kk.float(), vv.float()
         rep = nh // nkv
         qg = q.view(t, nkv, rep, hd).permute(1, 2, 0, 3).reshape(nkv, rep * t, hd)
         scores = torch.matmul(qg, kk.transpose(1, 2)) * self.attn_scale
@@ -513,7 +587,8 @@ class Model(object):
                 a = rms_norm(a, L.post_attn_norm, self.eps)
             x = x + a
             h = rms_norm(x, L.ffn_norm, self.eps)
-            m = L.down(self.act_fn(L.gate(h)) * L.up(h))
+            gu = L.gate_up(h)
+            m = L.down(self.act_fn(gu[:, :L.n_ff]) * gu[:, L.n_ff:])
             if L.post_ffn_norm is not None:
                 m = rms_norm(m, L.post_ffn_norm, self.eps)
             x = x + m
