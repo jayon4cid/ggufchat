@@ -14,11 +14,14 @@ import re
 import time
 import warnings
 
-import torch
+import numpy as np
 
 import gguf
-import model as modelmod
+import hw
 import tokenizer as tokmod
+
+# torch and the PyTorch engine (model.py) are imported only when that engine
+# is used: a llama.cpp-only install never pays torch's multi-second import.
 
 warnings.filterwarnings("ignore", message=".*NumPy array is not writable.*")
 BACKENDS = ("auto", "torch", "llamacpp")
@@ -146,26 +149,35 @@ def _render_builtin(family, messages, tok, enable_thinking):
 # sampling
 # ---------------------------------------------------------------------------
 
-def sample(logits, recent, cfg, gen):
-    logits = logits.float()
+def sample(logits, recent, cfg, rng):
+    """Repetition penalty -> top-k -> top-p -> min-p -> temperature -> draw.
+
+    logits: 1-D float numpy array (modified in place); rng: numpy Generator.
+    Works on the k best candidates only, so a 150k-256k vocab costs one
+    argpartition per token.
+    """
     if cfg.repeat_penalty != 1.0 and recent:
-        ids = torch.tensor(sorted(set(recent[-cfg.repeat_last_n:])), dtype=torch.long)
+        ids = np.unique(np.asarray(recent[-cfg.repeat_last_n:], dtype=np.int64))
         sel = logits[ids]
-        logits[ids] = torch.where(sel > 0, sel / cfg.repeat_penalty, sel * cfg.repeat_penalty)
+        logits[ids] = np.where(sel > 0, sel / cfg.repeat_penalty, sel * cfg.repeat_penalty)
     if cfg.temperature <= 0:
-        return int(logits.argmax())
-    k = cfg.top_k if cfg.top_k and cfg.top_k > 0 else logits.numel()
-    vals, idx = torch.topk(logits, min(k, logits.numel()))          # sorted descending
-    probs = torch.softmax(vals, dim=-1)
-    keep = vals.numel()
+        return int(np.argmax(logits))
+    n = logits.shape[0]
+    k = min(cfg.top_k, n) if cfg.top_k and cfg.top_k > 0 else n
+    idx = np.argpartition(-logits, k - 1)[:k] if k < n else np.arange(n)
+    idx = idx[np.argsort(-logits[idx], kind="stable")]                  # best first
+    vals = logits[idx].astype(np.float64)
+    probs = np.exp(vals - vals[0])
+    probs /= probs.sum()
+    keep = k
     if 0 < cfg.top_p < 1.0:
-        cum = torch.cumsum(probs, dim=-1)
-        keep = min(keep, int((cum < cfg.top_p).sum()) + 1)
+        keep = min(keep, int((np.cumsum(probs) < cfg.top_p).sum()) + 1)
     if cfg.min_p and cfg.min_p > 0:
         keep = min(keep, max(1, int((probs >= cfg.min_p * probs[0]).sum())))
-    vals = vals[:keep] / cfg.temperature
-    p = torch.softmax(vals, dim=-1)
-    return int(idx[torch.multinomial(p, 1, generator=gen)])
+    v = vals[:keep] / cfg.temperature
+    p = np.exp(v - v[0])
+    p /= p.sum()
+    return int(idx[rng.choice(keep, p=p)])
 
 
 # ---------------------------------------------------------------------------
@@ -175,27 +187,37 @@ def sample(logits, recent, cfg, gen):
 class ChatSession(object):
     def __init__(self, path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend="auto", log=None,
                  cache_dir=None):
-        torch.set_grad_enabled(False)
-        nt = int(threads or modelmod.pick_threads())
-        torch.set_num_threads(nt)
+        nt = int(threads or hw.pick_threads())
         g = gguf.GGUFFile(path)
         self.quant = g.check_supported()
         self.arch = g.get_str("general.architecture")
-        if self.arch not in modelmod.SUPPORTED_ARCHS:
-            raise ValueError("unsupported architecture %r (supported: %s)" % (
-                self.arch, ", ".join(modelmod.SUPPORTED_ARCHS)))
-        self.tok = tokmod.Tokenizer(g)
-        self.n_params = sum(t.numel for t in g.tensors.values())
         if backend not in BACKENDS:
             raise ValueError("backend must be one of %s" % ", ".join(BACKENDS))
         use_lc = backend == "llamacpp" or (backend == "auto" and weights == "auto" and _llamacpp_ok())
+        if not use_lc and not _torch_ok():
+            raise RuntimeError("no inference engine: install llama-cpp-python (fast, recommended) "
+                               "or torch (bash setup_termux.sh)")
+        self.tok = tokmod.Tokenizer(g)
+        self.n_params = sum(t.numel for t in g.tensors.values())
         if use_lc:
+            # llama.cpp runs any architecture it knows; tokenization also goes
+            # through llama.cpp's C++ tokenizer (exact and fast).
             import llamacpp_backend
             train_ctx = int(g.kv.get(self.arch + ".context_length", n_ctx))
             self.model = llamacpp_backend.LlamaCppModel(path, n_ctx, nt, train_ctx)
+            self.tok.external_encode = self.model.tokenize
+            self._to_np = _identity
             be = self.model.backend
             mode = "llama.cpp"
         else:
+            import torch
+            import model as modelmod
+            if self.arch not in modelmod.SUPPORTED_ARCHS:
+                raise ValueError("architecture %r needs the llama.cpp backend (PyTorch engine supports: %s)" % (
+                    self.arch, ", ".join(modelmod.SUPPORTED_ARCHS)))
+            torch.set_grad_enabled(False)
+            torch.set_num_threads(nt)
+            self._to_np = _torch_to_np
             be = modelmod.probe_backend(weights)
             if be["mode"] == "float" and weights == "auto":
                 # no fused int8 kernel: only keep float weights if they fit in RAM
@@ -215,8 +237,7 @@ class ChatSession(object):
         self.system = self._default_system()
         self.history = []
         self.cfg = Sampling()
-        self.gen = torch.Generator()
-        self.gen.manual_seed(int(time.time() * 1000) & 0xFFFFFFFF)
+        self.gen = np.random.default_rng()
         self.last = {}
         self.think_open = self.tok.id_of("<think>")
         self.think_close = self.tok.id_of("</think>")
@@ -301,6 +322,7 @@ class ChatSession(object):
         self.phase = "prompt"
         t0 = time.time()
         logits, reused = self.model.prefill(ids)
+        logits = self._to_np(logits)
         t1 = time.time()
         recent = list(ids[-self.cfg.repeat_last_n:])
         dec = codecs.getincrementaldecoder("utf-8")("replace")
@@ -348,7 +370,7 @@ class ChatSession(object):
                         yield chunk
                 if hit_stop or len(self.model.cached_tokens) >= self.model.n_ctx:
                     break
-                logits = self.model.step(nxt)
+                logits = self._to_np(self.model.step(nxt))
             tail = dec.decode(b"", True) + hold
             if tail and not in_think:
                 visible.append(tail)
@@ -382,6 +404,22 @@ class ChatSession(object):
 # ---------------------------------------------------------------------------
 
 _session = [None]
+
+
+def _identity(x):
+    return x
+
+
+def _torch_to_np(t):
+    return t.float().numpy()
+
+
+def _torch_ok():
+    try:
+        import torch  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def _llamacpp_ok():
@@ -449,7 +487,7 @@ def configure(**kw):
         else:
             raise ValueError("unknown setting %r" % k)
         if k == "seed" and v is not None:
-            s.gen.manual_seed(int(v))
+            s.gen = np.random.default_rng(int(v))
 
 
 def stream_reply(user_text, max_new_tokens=None):

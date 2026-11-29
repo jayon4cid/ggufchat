@@ -18,7 +18,11 @@ import os
 import struct
 
 import numpy as np
-import torch
+
+try:  # only needed to dequantize weights (PyTorch engine)
+    import torch
+except ImportError:  # llama.cpp-only installs (e.g. Termux without torch)
+    torch = None
 
 GGUF_MAGIC = 0x46554747
 
@@ -259,6 +263,8 @@ def _scale_min_k4(sc):
 
 def dequantize(raw, gtype, shape):
     """raw: uint8 numpy array of whole rows. Returns float32 tensor of `shape`."""
+    if torch is None:
+        raise RuntimeError("PyTorch is required to dequantize weights (torch engine)")
     raw = np.ascontiguousarray(raw)
     if gtype == T_F32:
         return _t(raw.view("<f4").astype(np.float32)).view(shape)

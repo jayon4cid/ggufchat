@@ -57,9 +57,6 @@ class Tokenizer(object):
         self.tokens = kv["tokenizer.ggml.tokens"]
         n = len(self.tokens)
         self.types = kv.get("tokenizer.ggml.token_type") or [TT_NORMAL] * n
-        self.text_to_id = {}
-        for i, t in enumerate(self.tokens):
-            self.text_to_id.setdefault(t, i)
         self.bos = self._opt(kv, "tokenizer.ggml.bos_token_id")
         self.eos = self._opt(kv, "tokenizer.ggml.eos_token_id")
         self.eot = self._opt(kv, "tokenizer.ggml.eot_token_id")
@@ -70,24 +67,24 @@ class Tokenizer(object):
         self.add_space_prefix = bool(kv.get("tokenizer.ggml.add_space_prefix", True))
         self.pre = g.get_str("tokenizer.ggml.pre", "default")
         self._cache = {}
+        self._kv = kv
+        self.external_encode = None   # e.g. llama.cpp's tokenizer (set by the backend)
+        # Big lookup tables (full vocab map, BPE merge ranks: 100k-300k
+        # entries, ~1 s to build) are created lazily on first Python-side
+        # encode; with the llama.cpp backend they are usually never needed.
+        self._text_to_id = None
+        self._vocab = None
+        self._ranks = None
 
         # special tokens are matched verbatim in text, longest first
-        specials = [self.tokens[i].decode("utf-8", "replace") for i in range(n)
-                    if self.types[i] in (TT_CONTROL, TT_USER_DEFINED) and self.tokens[i]]
-        specials.sort(key=len, reverse=True)
+        self._special_ids = {}
+        for i in range(n):
+            if self.types[i] in (TT_CONTROL, TT_USER_DEFINED) and self.tokens[i]:
+                self._special_ids.setdefault(self.tokens[i].decode("utf-8", "replace"), i)
+        specials = sorted(self._special_ids, key=len, reverse=True)
         self._special_re = re.compile("|".join(re.escape(s) for s in specials)) if specials else None
-        self._special_ids = {s: self.text_to_id[s.encode("utf-8")] for s in specials}
 
         if self.kind == "gpt2":
-            self.vocab = {}
-            for i, t in enumerate(self.tokens):
-                if self.types[i] in (TT_NORMAL, TT_UNKNOWN, TT_BYTE):
-                    self.vocab.setdefault(self._to_raw(t), i)
-            self.ranks = {}
-            for i, m in enumerate(kv.get("tokenizer.ggml.merges", [])):
-                pos = m.find(b" ", 1)
-                if pos > 0:
-                    self.ranks[(self._to_raw(m[:pos]), self._to_raw(m[pos + 1:]))] = i
             self.ignore_merges = self.pre in _PRE_LLAMA3
             if self.pre in _PRE_LLAMA3:
                 self._pre_res = [re.compile(_RE_LLAMA3)]
@@ -99,14 +96,47 @@ class Tokenizer(object):
                 self._pre_res = [re.compile(_RE_GPT2)]
         else:
             self.scores = kv.get("tokenizer.ggml.scores") or [0.0] * n
-            self.vocab = self.text_to_id
-            self._byte_ids = [self.text_to_id.get(("<0x%02X>" % b).encode()) for b in range(256)]
 
         self.eog = set(i for i in (self.eos, self.eot, self.eom) if i is not None)
-        for s in _EOG_TEXTS:
-            i = self.text_to_id.get(s.encode("utf-8"))
+        for t in _EOG_TEXTS:
+            i = self._special_ids.get(t)
             if i is not None:
                 self.eog.add(i)
+
+    # ---- lazily built tables ------------------------------------------------
+    @property
+    def text_to_id(self):
+        if self._text_to_id is None:
+            d = {}
+            for i, t in enumerate(self.tokens):
+                d.setdefault(t, i)
+            self._text_to_id = d
+        return self._text_to_id
+
+    @property
+    def vocab(self):
+        if self._vocab is None:
+            if self.kind == "gpt2":
+                v = {}
+                for i, t in enumerate(self.tokens):
+                    if self.types[i] in (TT_NORMAL, TT_UNKNOWN, TT_BYTE):
+                        v.setdefault(self._to_raw(t), i)
+                self._vocab = v
+            else:
+                self._vocab = self.text_to_id
+                self._byte_ids = [self._vocab.get(("<0x%02X>" % b).encode()) for b in range(256)]
+        return self._vocab
+
+    @property
+    def ranks(self):
+        if self._ranks is None:
+            r = {}
+            for i, m in enumerate(self._kv.get("tokenizer.ggml.merges", [])):
+                pos = m.find(b" ", 1)
+                if pos > 0:
+                    r[(self._to_raw(m[:pos]), self._to_raw(m[pos + 1:]))] = i
+            self._ranks = r
+        return self._ranks
 
     @staticmethod
     def _opt(kv, key):
@@ -124,7 +154,8 @@ class Tokenizer(object):
 
     # ---- lookups -----------------------------------------------------------
     def id_of(self, text):
-        return self.text_to_id.get(text.encode("utf-8"))
+        i = self._special_ids.get(text)
+        return i if i is not None else self.text_to_id.get(text.encode("utf-8"))
 
     def text_of(self, i):
         return self.tokens[i].decode("utf-8", "replace")
@@ -165,6 +196,11 @@ class Tokenizer(object):
     def encode(self, text, add_bos=None, parse_special=True):
         if add_bos is None:
             add_bos = self.add_bos
+        if self.external_encode is not None and parse_special:
+            ids = self.external_encode(text)
+            if add_bos and self.bos is not None and (not ids or ids[0] != self.bos):
+                ids = [self.bos] + ids
+            return ids
         ids = []
         if add_bos and self.bos is not None:
             ids.append(self.bos)
