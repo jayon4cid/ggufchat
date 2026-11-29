@@ -14,7 +14,6 @@ import ctypes
 import os
 
 import numpy as np
-import torch
 
 
 def available():
@@ -70,13 +69,19 @@ class LlamaCppModel(object):
         self.backend = {"mode": "llama.cpp", "note": "llama.cpp %s kernels" % getattr(llama_cpp, "__version__", "")}
 
     def _logits(self):
+        """Last token's logits as a fresh float32 numpy array (no torch)."""
         lc = self._lc
         if hasattr(lc, "llama_get_logits_ith"):
             ptr = lc.llama_get_logits_ith(self.llm.ctx, -1)
         else:
             ptr = lc.llama_get_logits(self.llm.ctx)
         arr = np.ctypeslib.as_array(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_float)), shape=(self.n_vocab,))
-        return torch.from_numpy(arr.copy())
+        return arr.copy()
+
+    def tokenize(self, text):
+        """llama.cpp's own tokenizer (C++, exact for every model it loads):
+        parses control tokens, never adds BOS (the caller decides)."""
+        return self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=True)
 
     def prefill(self, tokens):
         if len(tokens) > self.n_ctx:
