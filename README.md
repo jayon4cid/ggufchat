@@ -121,14 +121,19 @@ Peak RAM: Llama-3.2-1B 1.6 GB, Llama-3.2-3B Q5_K_M 3.6 GB.
 pkg install git
 git clone <this repo> ggufchat
 cd ggufchat
-bash setup_termux.sh              # PyTorch engine
-bash setup_termux.sh --llamacpp   # optional: also build llama.cpp backend (faster)
+bash setup_termux.sh                 # default: builds the fast llama.cpp backend
+bash setup_termux.sh --no-llamacpp   # PyTorch engine only (skips the long build)
 python tui/chat_tui.py /path/to/model-Q4_K_M.gguf
 ```
 
-The `--llamacpp` option compiles llama.cpp from source through pip; it needs
-clang/cmake (the script installs them) and can take a long time on a phone. If
-it fails, the PyTorch engine still works.
+By default the script compiles llama.cpp from source through pip with
+`-DGGML_NATIVE=ON`, so its kernels use your phone's own CPU features (NEON,
+dotprod, i8mm where present). It needs clang/cmake (the script installs them)
+and can take 10-30 minutes on a phone. If the build fails, the PyTorch engine
+still works. The TUI picks llama.cpp automatically when it is installed
+(`--backend torch` forces the PyTorch engine). llama.cpp runs with flash
+attention on (`GGUFCHAT_FLASH_ATTN=0` turns it off); in tests it read prompts
+~60% faster with identical replies.
 
 Options (`python tui/chat_tui.py -h`):
 
@@ -153,8 +158,16 @@ Sampling defaults: temperature 0.7, top-k 40, top-p 0.95, min-p 0.05,
 repeat penalty 1.1 over the last 64 tokens.
 
 Environment variables: `GGUFCHAT_BACKEND`, `GGUFCHAT_WEIGHTS`,
-`GGUFCHAT_THREADS`, `GGUFCHAT_MAX_GB`, `GGUFCHAT_KV`, `GGUFCHAT_CACHE`
+`GGUFCHAT_THREADS`, `GGUFCHAT_MAX_GB`, `GGUFCHAT_KV`, `GGUFCHAT_CACHE`,
+`GGUFCHAT_HISTORY_TURNS` (default 8), `GGUFCHAT_FLASH_ATTN` (default 1)
 (weight cache dir), `GGUFCHAT_LLAMA_LOG=1` (show llama.cpp's own log).
+
+History: at most 8 turns (your message + reply) are remembered
+(`GGUFCHAT_HISTORY_TURNS`). When a 9th is added the oldest turns are dropped in
+one batch, back to 4, and freed from memory. Dropping turns one at a time would
+change the start of the prompt every turn and force the model to re-read the
+whole conversation; trimming in batches keeps the KV cache reusable on the other
+turns. `/new` clears everything.
 
 Chat details: control-token text typed by the user (e.g. `<|im_end|>`) is
 neutralized so it cannot break the conversation format; a message too long

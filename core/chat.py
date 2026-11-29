@@ -25,6 +25,14 @@ BACKENDS = ("auto", "torch", "llamacpp")
 
 MAX_NEW_TOKENS = 512
 DEFAULT_CTX = 2048
+# Only the last N (user, reply) pairs are remembered and sent back to the model;
+# older turns are dropped from memory as well as from the prompt.
+# Override: GGUFCHAT_HISTORY_TURNS.  When the cap is exceeded the history is
+# cut back to half of it in one go (not one turn per reply): dropping a turn
+# changes the start of the prompt, so trimming in batches keeps the KV-cache
+# prefix reusable on most turns instead of re-reading everything every turn.
+MAX_HISTORY_TURNS = max(1, int(os.environ.get("GGUFCHAT_HISTORY_TURNS", "8")))
+KEEP_AFTER_TRIM = max(1, MAX_HISTORY_TURNS // 2)
 
 
 class Sampling(object):
@@ -257,7 +265,7 @@ class ChatSession(object):
     def build_prompt(self, user_text, max_new):
         """Returns (token ids, rendered prompt text) that fit n_ctx - max_new."""
         budget = self.model.n_ctx - max_new
-        history = list(self.history)
+        history = list(self.history)[-MAX_HISTORY_TURNS:]
         while True:
             text = self.render(self._messages(user_text, history))
             ids = self.tok.encode(text)
@@ -352,6 +360,8 @@ class ChatSession(object):
             reply = "".join(visible).strip()
             if reply:
                 self.history.append((user_text, reply))
+            if len(self.history) > MAX_HISTORY_TURNS:      # never remember more than N turns
+                del self.history[:-KEEP_AFTER_TRIM]
             self.last = {
                 "prompt_tokens": len(ids), "reused_tokens": reused, "new_tokens": n_gen,
                 "prefill_s": t1 - t0, "gen_s": t2 - t1,

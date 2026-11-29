@@ -53,9 +53,17 @@ class LlamaCppModel(object):
         if not os.environ.get("GGUFCHAT_LLAMA_LOG"):
             _silence(llama_cpp)
         n_ctx = int(min(n_ctx, train_ctx or n_ctx))
-        self.llm = llama_cpp.Llama(
-            model_path=path, n_ctx=n_ctx, n_threads=threads, n_threads_batch=threads,
-            n_batch=256, logits_all=False, use_mmap=True, verbose=False)
+        kw = dict(model_path=path, n_ctx=n_ctx, n_threads=threads, n_threads_batch=threads,
+                  n_batch=256, logits_all=False, use_mmap=True, verbose=False)
+        # flash attention: less memory traffic per token on CPU.  Older
+        # llama-cpp-python releases don't accept the argument, so fall back.
+        if os.environ.get("GGUFCHAT_FLASH_ATTN", "1") == "1":
+            try:
+                self.llm = llama_cpp.Llama(flash_attn=True, **kw)
+            except TypeError:
+                self.llm = llama_cpp.Llama(**kw)
+        else:
+            self.llm = llama_cpp.Llama(**kw)
         self.n_ctx = self.llm.n_ctx()
         self.n_vocab = self.llm.n_vocab()
         self.cached_tokens = []

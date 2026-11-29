@@ -2,14 +2,15 @@
 # ggufchat Termux setup. Only this installer touches the network (via pkg/pip);
 # the chat app itself never does.
 #
-#   bash setup_termux.sh              # PyTorch engine (works everywhere)
-#   bash setup_termux.sh --llamacpp   # + llama.cpp backend (much faster, builds from source)
+#   bash setup_termux.sh                 # llama.cpp backend (default, fastest)
+#   bash setup_termux.sh --no-llamacpp   # PyTorch engine only (skips the 10-30 min build)
 set -e
 
-WITH_LLAMACPP=0
+WITH_LLAMACPP=1
 for a in "$@"; do
     case "$a" in
-        --llamacpp) WITH_LLAMACPP=1 ;;
+        --llamacpp) WITH_LLAMACPP=1 ;;      # kept for compatibility; now the default
+        --no-llamacpp) WITH_LLAMACPP=0 ;;
         *) echo "unknown option: $a"; exit 2 ;;
     esac
 done
@@ -32,7 +33,9 @@ pip install jinja2
 if [ "$WITH_LLAMACPP" = 1 ]; then
     echo "== building llama-cpp-python (compiles llama.cpp; can take 10-30 min) =="
     pkg install -y clang cmake ninja binutils
-    pip install --no-cache-dir llama-cpp-python || {
+    # -DGGML_NATIVE=ON compiles for this phone's own CPU (NEON, dotprod, i8mm
+    # where present); a generic build leaves those kernels out.
+    CMAKE_ARGS="-DGGML_NATIVE=ON" pip install --no-cache-dir llama-cpp-python || {
         echo "llama-cpp-python build failed; the PyTorch engine still works."
     }
 fi
