@@ -29,6 +29,26 @@ if ! CMAKE_ARGS="-DGGML_NATIVE=ON" pip install --no-cache-dir llama-cpp-python; 
     exit 1
 fi
 
+# Python 3.13+ on Android reports sys.platform == "android", which
+# llama-cpp-python's library loader rejects ("Unsupported platform"). Teach the
+# installed loader that Android loads the same .so files as Linux.
+echo "== patching llama-cpp-python for Android =="
+python - <<'EOF'
+import importlib.util, os
+pkg = os.path.dirname(importlib.util.find_spec("llama_cpp").origin)   # does not import it
+path = os.path.join(pkg, "_ctypes_extensions.py")
+src = open(path).read()
+old = 'sys.platform.startswith("linux") or sys.platform.startswith("freebsd")'
+new = 'sys.platform.startswith(("linux", "freebsd", "android"))'
+if old in src:
+    open(path, "w").write(src.replace(old, new))
+    print("patched", path)
+elif '"android"' in src:
+    print("already supports Android")
+else:
+    print("WARNING: loader code changed; not patched:", path)
+EOF
+
 echo "== verifying =="
 python - <<'EOF'
 import numpy
