@@ -1,4 +1,4 @@
-"""Chat session on top of the GGUF engine (used by the TUI and the Android app).
+"""Chat session on top of the llama.cpp backend (used by the TUI).
 
 Public API (kept stable for the frontends):
     load_model(path, **opts) -> info string
@@ -16,18 +16,19 @@ import warnings
 
 import numpy as np
 
-import gguf
-import hw
-import tokenizer as tokmod
-
-# torch and the PyTorch engine (model.py) are imported only when that engine
-# is used: a llama.cpp-only install never pays torch's multi-second import.
+import llamacpp_backend
 
 warnings.filterwarnings("ignore", message=".*NumPy array is not writable.*")
-BACKENDS = ("auto", "torch", "llamacpp")
 
 MAX_NEW_TOKENS = 512
 DEFAULT_CTX = 2048
+# Pixel 8 Pro (Tensor G3): 1x Cortex-X3 + 4x Cortex-A715 are the big cores; the
+# 4x A510 efficiency cores would slow every step down.  Override: --threads.
+THREADS = 5
+# llama.cpp file types (general.file_type) from 4-bit up to Q5_K_M
+ALLOWED_FTYPES = {2: "Q4_0", 3: "Q4_1", 14: "Q4_K_S", 15: "Q4_K_M",
+                  8: "Q5_0", 9: "Q5_1", 16: "Q5_K_S", 17: "Q5_K_M"}
+MAX_GB = float(os.environ.get("GGUFCHAT_MAX_GB", "3.2"))
 # Only the last N (user, reply) pairs are remembered and sent back to the model;
 # older turns are dropped from memory as well as from the prompt.
 # Override: GGUFCHAT_HISTORY_TURNS.  When the cap is exceeded the history is
@@ -185,52 +186,25 @@ def sample(logits, recent, cfg, rng):
 # ---------------------------------------------------------------------------
 
 class ChatSession(object):
-    def __init__(self, path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend="auto", log=None,
-                 cache_dir=None):
-        nt = int(threads or hw.pick_threads())
-        g = gguf.GGUFFile(path)
-        self.quant = g.check_supported()
-        self.arch = g.get_str("general.architecture")
-        if backend not in BACKENDS:
-            raise ValueError("backend must be one of %s" % ", ".join(BACKENDS))
-        use_lc = backend == "llamacpp" or (backend == "auto" and weights == "auto" and _llamacpp_ok())
-        if not use_lc and not _torch_ok():
-            raise RuntimeError("no inference engine: install llama-cpp-python (fast, recommended) "
-                               "or torch (bash setup_termux.sh)")
-        self.tok = tokmod.Tokenizer(g)
-        self.n_params = sum(t.numel for t in g.tensors.values())
-        if use_lc:
-            # llama.cpp runs any architecture it knows; tokenization also goes
-            # through llama.cpp's C++ tokenizer (exact and fast).
-            import llamacpp_backend
-            train_ctx = int(g.kv.get(self.arch + ".context_length", n_ctx))
-            self.model = llamacpp_backend.LlamaCppModel(path, n_ctx, nt, train_ctx)
-            self.tok.external_encode = self.model.tokenize
-            self._to_np = _identity
-            be = self.model.backend
-            mode = "llama.cpp"
-        else:
-            import torch
-            import model as modelmod
-            if self.arch not in modelmod.SUPPORTED_ARCHS:
-                raise ValueError("architecture %r needs the llama.cpp backend (PyTorch engine supports: %s)" % (
-                    self.arch, ", ".join(modelmod.SUPPORTED_ARCHS)))
-            torch.set_grad_enabled(False)
-            torch.set_num_threads(nt)
-            self._to_np = _torch_to_np
-            be = modelmod.probe_backend(weights)
-            if be["mode"] == "float" and weights == "auto":
-                # no fused int8 kernel: only keep float weights if they fit in RAM
-                need = self.n_params * torch.tensor([], dtype=be["act"]).element_size()
-                if need > 0.6 * modelmod._mem_available():
-                    be = dict(mode="int8", act=torch.float32, fused=False,
-                              note="int8 weights, dequantized per matmul (low-RAM fallback)")
-            self.model = modelmod.Model(g, n_ctx=n_ctx, backend=be, log=log,
-                                        cache_dir=cache_dir or os.environ.get("GGUFCHAT_CACHE"))
-            mode = "int8" if be["mode"] == "int8" else str(be["act"]).replace("torch.", "")
+    def __init__(self, path, n_ctx=DEFAULT_CTX, threads=None):
+        nt = int(threads or THREADS)
+        size_gb = os.path.getsize(path) / 1024 ** 3
+        if size_gb > MAX_GB:
+            raise ValueError("model file is %.2f GB; the limit is %.1f GB (override with GGUFCHAT_MAX_GB)"
+                             % (size_gb, MAX_GB))
+        self.model = llamacpp_backend.LlamaCppModel(path, n_ctx, nt)
+        md = self.model.metadata
+        ftype = md.get("general.file_type")          # absent in some older exports: allowed
+        if ftype is not None and int(ftype) not in ALLOWED_FTYPES:
+            self.model.close()
+            raise ValueError("unsupported quantization (file type %s); use a 4-bit to Q5_K_M model, "
+                             "Q4_K_M recommended" % ftype)
+        self.quant = ALLOWED_FTYPES.get(int(ftype)) if ftype is not None else "unknown quant"
+        self.arch = md.get("general.architecture", "")
+        self.tok = self.model.vocab
         self._stop = False
         self.phase = "idle"
-        self.template = g.get_str("tokenizer.chat_template") or ""
+        self.template = md.get("tokenizer.chat_template", "")
         self.family = detect_family(self.template, self.tok, self.arch)
         self.thinking_model = "<think>" in self.template or self.tok.id_of("<think>") is not None
         self.enable_thinking = False
@@ -242,10 +216,10 @@ class ChatSession(object):
         self.think_open = self.tok.id_of("<think>")
         self.think_close = self.tok.id_of("</think>")
         self._use_jinja = True
-        name = g.get_str("general.name") or os.path.basename(path)
-        self.info = "%s | %s %.2fB | %s | ctx %d | %s | %d thr" % (
-            name, self.arch, self.n_params / 1e9, self.quant, self.model.n_ctx, mode, nt)
-        self.backend_note = be["note"]
+        name = md.get("general.name") or os.path.basename(path)
+        self.info = "%s | %s %.2fB | %s | ctx %d | %d thr" % (
+            name, self.arch, self.model.n_params / 1e9, self.quant, self.model.n_ctx, nt)
+        self.backend_note = self.model.backend["note"]
 
     def _default_system(self):
         # chatml templates often hard-code a default system prompt; reuse it
@@ -259,7 +233,7 @@ class ChatSession(object):
         """Stop typed control-token text (e.g. "<|im_end|>") from becoming a real
         control token and breaking the chat structure: a zero-width space after
         its first character keeps it visible but plain text."""
-        rx = self.tok._special_re
+        rx = self.tok.special_re
         if rx is None:
             return text
         return rx.sub(lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
@@ -322,7 +296,6 @@ class ChatSession(object):
         self.phase = "prompt"
         t0 = time.time()
         logits, reused = self.model.prefill(ids)
-        logits = self._to_np(logits)
         t1 = time.time()
         recent = list(ids[-self.cfg.repeat_last_n:])
         dec = codecs.getincrementaldecoder("utf-8")("replace")
@@ -370,7 +343,7 @@ class ChatSession(object):
                         yield chunk
                 if hit_stop or len(self.model.cached_tokens) >= self.model.n_ctx:
                     break
-                logits = self._to_np(self.model.step(nxt))
+                logits = self.model.step(nxt)
             tail = dec.decode(b"", True) + hold
             if tail and not in_think:
                 visible.append(tail)
@@ -406,41 +379,13 @@ class ChatSession(object):
 _session = [None]
 
 
-def _identity(x):
-    return x
-
-
-def _torch_to_np(t):
-    return t.float().numpy()
-
-
-def _torch_ok():
-    try:
-        import torch  # noqa: F401
-        return True
-    except Exception:
-        return False
-
-
-def _llamacpp_ok():
-    if os.environ.get("GGUFCHAT_BACKEND") == "torch":
-        return False
-    try:
-        import llamacpp_backend
-        return llamacpp_backend.available()
-    except Exception:
-        return False
-
-
-def load_model(path, n_ctx=DEFAULT_CTX, weights="auto", threads=None, backend=None, log=None, cache_dir=None):
-    backend = backend or os.environ.get("GGUFCHAT_BACKEND", "auto")
+def load_model(path, n_ctx=DEFAULT_CTX, threads=None):
     old = _session[0]
     _session[0] = None            # free the previous model before loading
     if old is not None and hasattr(old.model, "close"):
         old.model.close()
     del old
-    _session[0] = ChatSession(path, n_ctx=int(n_ctx), weights=weights, threads=threads,
-                              backend=backend, log=log, cache_dir=cache_dir)
+    _session[0] = ChatSession(path, n_ctx=int(n_ctx), threads=threads)
     return _session[0].info
 
 

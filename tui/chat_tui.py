@@ -37,18 +37,11 @@ def parse_args(argv=None):
     ap.add_argument("max_tokens_pos", nargs="?", type=int, help=argparse.SUPPRESS)  # legacy positional
     ap.add_argument("--max-tokens", type=int, default=chat.MAX_NEW_TOKENS, help="max reply length (default %(default)s)")
     ap.add_argument("--ctx", type=int, default=chat.DEFAULT_CTX, help="context window in tokens (default %(default)s)")
-    ap.add_argument("--backend", default=os.environ.get("GGUFCHAT_BACKEND", "auto"), choices=chat.BACKENDS,
-                    help="auto = llama.cpp if llama-cpp-python is installed, else torch")
-    ap.add_argument("--weights", default="auto", choices=("auto", "int8", "bf16", "f16", "f32"),
-                    help="torch backend weight precision (auto = int8, fastest; f32 = exact)")
-    ap.add_argument("--threads", type=int, default=None, help="CPU threads (default: fast cores)")
+    ap.add_argument("--threads", type=int, default=None, help="CPU threads (default %d: the Pixel 8 Pro big cores)" % chat.THREADS)
     ap.add_argument("--temp", type=float, default=None, help="temperature (0 = greedy)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--system", default=None, help="system prompt")
     ap.add_argument("--think", action="store_true", help="enable reasoning for thinking models")
-    ap.add_argument("--cache", nargs="?", const="~/.cache/ggufchat", default=None, metavar="DIR",
-                    help="torch backend: keep converted weights on disk for fast reloads "
-                         "(uses ~1 byte/param of storage; default dir ~/.cache/ggufchat)")
     ap.add_argument("--plain", action="store_true", help="line-mode chat without curses")
     a = ap.parse_args(argv)
     if a.max_tokens_pos:
@@ -56,9 +49,8 @@ def parse_args(argv=None):
     return a
 
 
-def load(args, log=None):
-    info = chat.load_model(args.model, n_ctx=args.ctx, weights=args.weights, threads=args.threads,
-                           backend=args.backend, log=log, cache_dir=args.cache)
+def load(args):
+    info = chat.load_model(args.model, n_ctx=args.ctx, threads=args.threads)
     if args.temp is not None:
         chat.configure(temperature=args.temp)
     if args.seed is not None:
@@ -102,7 +94,7 @@ def run_plain(args):
     print("ggufchat - local only. Loading %s ..." % os.path.basename(args.model), flush=True)
     t = time.time()
     try:
-        info = load(args, log=lambda m: print("  " + m, flush=True))
+        info = load(args)
     except Exception as e:
         print("load failed: %s" % e)
         return 1
@@ -259,7 +251,7 @@ def run_curses(stdscr, args):
 
     def do_load():
         try:
-            q.put(("loaded", load(args, log=lambda m: q.put(("status", m)))))
+            q.put(("loaded", load(args)))
         except Exception as e:
             q.put(("error", "load failed: %s" % e))
 
@@ -272,9 +264,7 @@ def run_curses(stdscr, args):
         try:
             while True:
                 kind, payload = q.get_nowait()
-                if kind == "status":
-                    sub = payload
-                elif kind == "loaded":
+                if kind == "loaded":
                     state["loaded"] = True
                     state["busy"] = False
                     status = payload

@@ -1,27 +1,14 @@
-"""Optional forward-pass backend using llama.cpp (via llama-cpp-python).
+"""llama.cpp (via llama-cpp-python): model loading, vocabulary and forward pass.
 
-llama.cpp has hand-written NEON/dotprod kernels that run Q4_K/Q5_K weights
-directly, so on Termux it is usually several times faster than the PyTorch
-engine.  Only the transformer forward pass is delegated: tokenization, chat
-templates, sampling, stop handling and KV-prefix reuse stay in ggufchat, so
-behaviour is identical whichever backend runs.
+Chat templates, sampling, stop handling and KV-prefix reuse live in chat.py.
 
-Install on Termux (builds llama.cpp from source, takes a while):
-    pkg install clang cmake ninja
-    pip install llama-cpp-python
+Install on Termux (builds llama.cpp from source, takes a while): bash setup.sh
 """
 import ctypes
 import os
+import re
 
 import numpy as np
-
-
-def available():
-    try:
-        import llama_cpp  # noqa: F401
-        return True
-    except Exception:
-        return False
 
 
 _SILENT = []
@@ -45,14 +32,63 @@ def _silence(llama_cpp):
         pass
 
 
+class Vocab(object):
+    """Tokens and special tokens, all answered by llama.cpp's own tokenizer."""
+
+    def __init__(self, llm, llama_cpp):
+        self.llm = llm
+        self._lc = llama_cpp
+        self._v = llama_cpp.llama_model_get_vocab(llm.model)
+        n = llama_cpp.llama_vocab_n_tokens(self._v)
+        bos, eos = llm.token_bos(), llm.token_eos()
+        self.bos = bos if bos >= 0 else None
+        self.add_bos = bool(llama_cpp.llama_vocab_get_add_bos(self._v)) and self.bos is not None
+        self.bos_text = self._text(bos) if bos >= 0 else ""
+        self.eos_text = self._text(eos) if eos >= 0 else ""
+        self.eog = set(i for i in range(n) if llama_cpp.llama_vocab_is_eog(self._v, i))
+        special = llama_cpp.LLAMA_TOKEN_ATTR_CONTROL | llama_cpp.LLAMA_TOKEN_ATTR_USER_DEFINED
+        texts = set(self._text(i) for i in range(n) if llama_cpp.llama_vocab_get_attr(self._v, i) & special)
+        texts.discard("")
+        # matches control-token text, longest first
+        self.special_re = (re.compile("|".join(re.escape(t) for t in sorted(texts, key=len, reverse=True)))
+                           if texts else None)
+
+    def _text(self, i):
+        return (self._lc.llama_vocab_get_text(self._v, i) or b"").decode("utf-8", "replace")
+
+    def id_of(self, text):
+        """Id of a token whose text is exactly `text`, else None."""
+        ids = self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=True)
+        return ids[0] if len(ids) == 1 else None
+
+    def encode(self, text):
+        """Parses control tokens; adds BOS if the model wants one and the
+        template didn't already write it."""
+        ids = self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=True)
+        if self.add_bos and (not ids or ids[0] != self.bos):
+            ids = [self.bos] + ids
+        return ids
+
+    def piece_bytes(self, token):
+        """UTF-8 bytes of one generated token (empty for control tokens)."""
+        buf = ctypes.create_string_buffer(256)
+        n = self._lc.llama_token_to_piece(self._v, token, buf, len(buf), 0, False)
+        if n < 0:                                   # buffer too small: -n bytes needed
+            buf = ctypes.create_string_buffer(-n)
+            n = self._lc.llama_token_to_piece(self._v, token, buf, len(buf), 0, False)
+        return buf.raw[:max(0, n)]
+
+
 class LlamaCppModel(object):
-    def __init__(self, path, n_ctx, threads, train_ctx=None):
-        import llama_cpp
+    def __init__(self, path, n_ctx, threads):
+        try:
+            import llama_cpp
+        except ImportError:
+            raise RuntimeError("llama-cpp-python is not installed; run: bash setup.sh")
         self._lc = llama_cpp
         if not os.environ.get("GGUFCHAT_LLAMA_LOG"):
             _silence(llama_cpp)
-        n_ctx = int(min(n_ctx, train_ctx or n_ctx))
-        kw = dict(model_path=path, n_ctx=n_ctx, n_threads=threads, n_threads_batch=threads,
+        kw = dict(model_path=path, n_ctx=int(n_ctx), n_threads=threads, n_threads_batch=threads,
                   n_batch=256, logits_all=False, use_mmap=True, verbose=False)
         # flash attention: less memory traffic per token on CPU.  Older
         # llama-cpp-python releases don't accept the argument, so fall back.
@@ -66,6 +102,9 @@ class LlamaCppModel(object):
         self.n_ctx = self.llm.n_ctx()
         self.n_vocab = self.llm.n_vocab()
         self.cached_tokens = []
+        self.metadata = self.llm.metadata
+        self.n_params = llama_cpp.llama_model_n_params(self.llm.model)
+        self.vocab = Vocab(self.llm, llama_cpp)
         self.backend = {"mode": "llama.cpp", "note": "llama.cpp %s kernels" % getattr(llama_cpp, "__version__", "")}
 
     def _logits(self):
@@ -77,11 +116,6 @@ class LlamaCppModel(object):
             ptr = lc.llama_get_logits(self.llm.ctx)
         arr = np.ctypeslib.as_array(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_float)), shape=(self.n_vocab,))
         return arr.copy()
-
-    def tokenize(self, text):
-        """llama.cpp's own tokenizer (C++, exact for every model it loads):
-        parses control tokens, never adds BOS (the caller decides)."""
-        return self.llm.tokenize(text.encode("utf-8"), add_bos=False, special=True)
 
     def prefill(self, tokens):
         if len(tokens) > self.n_ctx:
@@ -102,9 +136,6 @@ class LlamaCppModel(object):
         self.llm.eval([token])
         self.cached_tokens.append(token)
         return self._logits()
-
-    def weight_bytes(self):
-        return 0
 
     def close(self):
         try:
