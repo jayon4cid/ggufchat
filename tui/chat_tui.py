@@ -31,12 +31,26 @@ POLL_MS = 50
 SCROLL = 5
 
 
+def _ctx_arg(v):
+    if v == "auto":
+        return v
+    n = int(v)
+    if n < 256:
+        raise argparse.ArgumentTypeError("--ctx must be 'auto' or >= 256")
+    return n
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Local GGUF chat (4-bit to Q5_K_M models, <= ~3 GB).")
     ap.add_argument("model", help="path to a .gguf file (Q4_K_M recommended)")
     ap.add_argument("max_tokens_pos", nargs="?", type=int, help=argparse.SUPPRESS)  # legacy positional
     ap.add_argument("--max-tokens", type=int, default=chat.MAX_NEW_TOKENS, help="max reply length (default %(default)s)")
-    ap.add_argument("--ctx", type=int, default=chat.DEFAULT_CTX, help="context window in tokens (default %(default)s)")
+    ap.add_argument("--ctx", type=_ctx_arg, default=chat.DEFAULT_CTX,
+                    help="context window in tokens, or 'auto' (default: %d, lowered if RAM is short)" % chat.AUTO_CTX)
+    ap.add_argument("--kv", default="auto", choices=("auto", "f16", "q8_0"),
+                    help="KV-cache precision (auto: f16, 8-bit only if RAM is short)")
+    ap.add_argument("--gpu-layers", type=int, default=None, metavar="N",
+                    help="experimental: layers on the GPU (needs setup.sh --vulkan; 0 = CPU only)")
     ap.add_argument("--threads", type=int, default=None, help="CPU threads (default %d: the Pixel 8 Pro big cores)" % chat.THREADS)
     ap.add_argument("--temp", type=float, default=None, help="temperature (0 = greedy)")
     ap.add_argument("--seed", type=int, default=None)
@@ -50,7 +64,8 @@ def parse_args(argv=None):
 
 
 def load(args):
-    info = chat.load_model(args.model, n_ctx=args.ctx, threads=args.threads)
+    info = chat.load_model(args.model, n_ctx=args.ctx, threads=args.threads, kv_type=args.kv,
+                           gpu_layers=args.gpu_layers)
     if args.temp is not None:
         chat.configure(temperature=args.temp)
     if args.seed is not None:

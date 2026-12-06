@@ -79,20 +79,52 @@ class Vocab(object):
         return buf.raw[:max(0, n)]
 
 
+def _import():
+    try:
+        import llama_cpp
+    except ImportError:
+        raise RuntimeError("llama-cpp-python is not installed; run: bash setup.sh")
+    if not os.environ.get("GGUFCHAT_LLAMA_LOG"):
+        _silence(llama_cpp)
+    return llama_cpp
+
+
+def read_metadata(path):
+    """GGUF metadata (string values) without loading weights or allocating a
+    context: a vocab-only load, ~0.1-0.2 s."""
+    llama_cpp = _import()
+    llm = llama_cpp.Llama(model_path=path, vocab_only=True, verbose=False)
+    try:
+        return dict(llm.metadata)
+    finally:
+        llm.close()
+
+
 class LlamaCppModel(object):
-    def __init__(self, path, n_ctx, threads):
-        try:
-            import llama_cpp
-        except ImportError:
-            raise RuntimeError("llama-cpp-python is not installed; run: bash setup.sh")
+    def __init__(self, path, n_ctx, threads, kv_type="f16", gpu_layers=0):
+        llama_cpp = _import()
         self._lc = llama_cpp
-        if not os.environ.get("GGUFCHAT_LLAMA_LOG"):
-            _silence(llama_cpp)
         kw = dict(model_path=path, n_ctx=int(n_ctx), n_threads=threads, n_threads_batch=threads,
                   n_batch=256, logits_all=False, use_mmap=True, verbose=False)
+        self.gpu_layers = 0
+        if gpu_layers:
+            # needs a Vulkan build (bash setup.sh --vulkan); a CPU-only build ignores it
+            kw["n_gpu_layers"] = int(gpu_layers)
+            try:
+                gpu_ok = bool(llama_cpp.llama_supports_gpu_offload())
+            except Exception:
+                gpu_ok = False
+            self.gpu_layers = int(gpu_layers) if gpu_ok else -1      # -1: requested, unsupported
+        flash = os.environ.get("GGUFCHAT_FLASH_ATTN", "1") == "1"
+        if kv_type == "q8_0":
+            # 8-bit KV cache: ~half the memory of fp16. llama.cpp requires flash
+            # attention for a quantized V cache.
+            kw["type_k"] = kw["type_v"] = llama_cpp.GGML_TYPE_Q8_0
+            flash = True
+        self.kv_type = kv_type
         # flash attention: less memory traffic per token on CPU.  Older
         # llama-cpp-python releases don't accept the argument, so fall back.
-        if os.environ.get("GGUFCHAT_FLASH_ATTN", "1") == "1":
+        if flash:
             try:
                 self.llm = llama_cpp.Llama(flash_attn=True, **kw)
             except TypeError:

@@ -21,14 +21,26 @@ import llamacpp_backend
 warnings.filterwarnings("ignore", message=".*NumPy array is not writable.*")
 
 MAX_NEW_TOKENS = 512
-DEFAULT_CTX = 2048
+# Context window: "auto" = AUTO_CTX tokens (capped by the model's training
+# length), lowered automatically when RAM is short (see plan_memory).
+AUTO_CTX = 4096
+DEFAULT_CTX = "auto"
 # Pixel 8 Pro (Tensor G3): 1x Cortex-X3 + 4x Cortex-A715 are the big cores; the
 # 4x A510 efficiency cores would slow every step down.  Override: --threads.
 THREADS = 5
-# llama.cpp file types (general.file_type) from 4-bit up to Q5_K_M
+# llama.cpp file types (general.file_type): 4-bit up to Q5_K_M, the 4-bit
+# importance quants, and Q8_0 for small models only.
 ALLOWED_FTYPES = {2: "Q4_0", 3: "Q4_1", 14: "Q4_K_S", 15: "Q4_K_M",
-                  8: "Q5_0", 9: "Q5_1", 16: "Q5_K_S", 17: "Q5_K_M"}
-MAX_GB = float(os.environ.get("GGUFCHAT_MAX_GB", "3.2"))
+                  8: "Q5_0", 9: "Q5_1", 16: "Q5_K_S", 17: "Q5_K_M",
+                  25: "IQ4_NL", 30: "IQ4_XS", 7: "Q8_0"}
+# Up to ~5 GB fits a 7-8B Q4_K_M on a 12 GB phone (Pixel 8 Pro); Q8_0 is only
+# worth it (and only safe) for small models, so it gets a lower cap.
+MAX_GB = float(os.environ.get("GGUFCHAT_MAX_GB", "5.0"))
+Q8_MAX_GB = min(MAX_GB, 4.5)
+# RAM planning: share of MemAvailable we allow ourselves, and a reserve for
+# llama.cpp's compute buffers, Python and the terminal.
+RAM_SHARE = 0.85
+RAM_RESERVE_GB = 0.5
 # Only the last N (user, reply) pairs are remembered and sent back to the model;
 # older turns are dropped from memory as well as from the prompt.
 # Override: GGUFCHAT_HISTORY_TURNS.  When the cap is exceeded the history is
@@ -185,21 +197,102 @@ def sample(logits, recent, cfg, rng):
 # session
 # ---------------------------------------------------------------------------
 
+def mem_available():
+    """Bytes the kernel reports as available (MemAvailable); override with
+    GGUFCHAT_MEM_AVAILABLE=<GiB> (e.g. to rehearse a smaller phone)."""
+    env = os.environ.get("GGUFCHAT_MEM_AVAILABLE")
+    if env:
+        return int(float(env) * 1024 ** 3)
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _md_int(md, key, default=None):
+    v = md.get(key)
+    if v is None:
+        return default
+    try:
+        return int(v)
+    except ValueError:                      # per-layer arrays arrive as text
+        nums = [int(x) for x in re.findall(r"\d+", str(v))]
+        return max(nums) if nums else default
+
+
+def kv_bytes_per_token(md, kv_type):
+    """KV-cache bytes per context token, from the model metadata."""
+    arch = md.get("general.architecture", "")
+    layers = _md_int(md, arch + ".block_count", 0)
+    heads = _md_int(md, arch + ".attention.head_count", 1)
+    kv_heads = _md_int(md, arch + ".attention.head_count_kv", heads)
+    emb = _md_int(md, arch + ".embedding_length", 0)
+    k_len = _md_int(md, arch + ".attention.key_length", emb // max(1, heads))
+    v_len = _md_int(md, arch + ".attention.value_length", k_len)
+    per_elem = 2.0 if kv_type == "f16" else 34.0 / 32.0      # q8_0: 34 bytes per 32 values
+    return int(layers * kv_heads * (k_len + v_len) * per_elem)
+
+
+def plan_memory(md, file_bytes, n_ctx, kv_type, avail):
+    """Pick (n_ctx, kv_type) that fit in RAM, or raise before loading.
+
+    n_ctx: int or "auto"; kv_type: "auto", "f16" or "q8_0".  Prefers fp16 KV
+    (fastest prompt processing) down to 2048 tokens, then 8-bit KV, then
+    smaller contexts, so the app is not killed by Android's low-memory killer.
+    """
+    arch = md.get("general.architecture", "")
+    train = _md_int(md, arch + ".context_length", AUTO_CTX) or AUTO_CTX
+    want = min(AUTO_CTX if n_ctx == "auto" else int(n_ctx), train)
+    kvs = ["f16", "q8_0"] if kv_type == "auto" else [kv_type]
+    if avail is None:                                         # unknown RAM: trust the request
+        return want, kvs[0], ""
+    budget = avail * RAM_SHARE - file_bytes - RAM_RESERVE_GB * 1024 ** 3
+    cands = []
+    for kv in kvs:
+        floor = 2048 if (kv == "f16" and len(kvs) > 1) else 1024
+        c = want
+        while True:
+            cands.append((c, kv))
+            if c <= floor:
+                break
+            c = max(floor, c // 2)
+    for c, kv in cands:
+        if c * kv_bytes_per_token(md, kv) <= budget:
+            note = "" if (c, kv) == (want, kvs[0]) else " (reduced to fit %.1f GB free RAM)" % (avail / 1024 ** 3)
+            return c, kv, note
+    need = file_bytes + RAM_RESERVE_GB * 1024 ** 3 + 1024 * kv_bytes_per_token(md, kvs[-1])
+    raise MemoryError(
+        "not enough free RAM: this model needs about %.1f GB but only %.1f GB is available. "
+        "Close other apps, use a smaller --ctx, or pick a smaller model." % (need / RAM_SHARE / 1024 ** 3,
+                                                                    avail / 1024 ** 3))
+
+
 class ChatSession(object):
-    def __init__(self, path, n_ctx=DEFAULT_CTX, threads=None):
+    def __init__(self, path, n_ctx=DEFAULT_CTX, threads=None, kv_type="auto", gpu_layers=0):
         nt = int(threads or THREADS)
-        size_gb = os.path.getsize(path) / 1024 ** 3
+        file_bytes = os.path.getsize(path)
+        size_gb = file_bytes / 1024 ** 3
         if size_gb > MAX_GB:
             raise ValueError("model file is %.2f GB; the limit is %.1f GB (override with GGUFCHAT_MAX_GB)"
                              % (size_gb, MAX_GB))
-        self.model = llamacpp_backend.LlamaCppModel(path, n_ctx, nt)
-        md = self.model.metadata
+        # Check quantization and RAM from the header *before* loading weights.
+        md = llamacpp_backend.read_metadata(path)
         ftype = md.get("general.file_type")          # absent in some older exports: allowed
-        if ftype is not None and int(ftype) not in ALLOWED_FTYPES:
-            self.model.close()
-            raise ValueError("unsupported quantization (file type %s); use a 4-bit to Q5_K_M model, "
-                             "Q4_K_M recommended" % ftype)
-        self.quant = ALLOWED_FTYPES.get(int(ftype)) if ftype is not None else "unknown quant"
+        ftype = int(ftype) if ftype is not None else None
+        if ftype is not None and ftype not in ALLOWED_FTYPES:
+            raise ValueError("unsupported quantization (file type %d); use 4-bit to Q5_K_M "
+                             "(Q4_K_M recommended), IQ4_XS/IQ4_NL, or Q8_0 for small models" % ftype)
+        if ftype == 7 and size_gb > Q8_MAX_GB:
+            raise ValueError("Q8_0 is only accepted up to %.1f GB (this file is %.2f GB); "
+                             "use the Q4_K_M version of this model" % (Q8_MAX_GB, size_gb))
+        self.quant = ALLOWED_FTYPES.get(ftype, "unknown quant")
+        ctx, kv, ram_note = plan_memory(md, file_bytes, n_ctx, kv_type, mem_available())
+        self.model = llamacpp_backend.LlamaCppModel(path, ctx, nt, kv_type=kv, gpu_layers=gpu_layers)
+        md = self.model.metadata
         self.arch = md.get("general.architecture", "")
         self.tok = self.model.vocab
         self._stop = False
@@ -217,8 +310,11 @@ class ChatSession(object):
         self.think_close = self.tok.id_of("</think>")
         self._use_jinja = True
         name = md.get("general.name") or os.path.basename(path)
-        self.info = "%s | %s %.2fB | %s | ctx %d | %d thr" % (
-            name, self.arch, self.model.n_params / 1e9, self.quant, self.model.n_ctx, nt)
+        g = self.model.gpu_layers
+        gpu = (" | gpu %d layers" % g) if g > 0 else (" | gpu: not in this build (CPU)" if g < 0 else "")
+        self.info = "%s | %s %.2fB | %s | ctx %d KV %s%s | %d thr%s" % (
+            name, self.arch, self.model.n_params / 1e9, self.quant, self.model.n_ctx, kv,
+            ram_note, nt, gpu)
         self.backend_note = self.model.backend["note"]
 
     def _default_system(self):
@@ -379,13 +475,18 @@ class ChatSession(object):
 _session = [None]
 
 
-def load_model(path, n_ctx=DEFAULT_CTX, threads=None):
+def load_model(path, n_ctx=DEFAULT_CTX, threads=None, kv_type="auto", gpu_layers=None):
     old = _session[0]
     _session[0] = None            # free the previous model before loading
     if old is not None and hasattr(old.model, "close"):
         old.model.close()
     del old
-    _session[0] = ChatSession(path, n_ctx=int(n_ctx), threads=threads)
+    if n_ctx != "auto":
+        n_ctx = int(n_ctx)
+    if gpu_layers is None:
+        gpu_layers = int(os.environ.get("GGUFCHAT_GPU_LAYERS", "0"))
+    _session[0] = ChatSession(path, n_ctx=n_ctx, threads=threads, kv_type=kv_type,
+                              gpu_layers=int(gpu_layers))
     return _session[0].info
 
 
