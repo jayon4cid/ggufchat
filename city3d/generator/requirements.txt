@@ -1,0 +1,5 @@
+# Python 3.13 (the bpy 5.x wheels are built for 3.13)
+bpy>=5.0,<6
+shapely>=2.1
+pillow>=10
+numpy
