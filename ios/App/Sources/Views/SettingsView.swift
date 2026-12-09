@@ -55,9 +55,6 @@ struct AgentsSettings: View {
                 NavigationLink("On-device models") { LocalModelsView() }
             } footer: { Text("Small models that run on this iPhone with llama.cpp: nothing leaves the phone. They are slower and less capable.") }
             Section {
-                NavigationLink("Computers (Claude Code, Codex, SSH)") { ComputersView() }
-            } footer: { Text("Run Claude Code or Codex on your own Mac or Linux computer and chat with them here, over SSH.") }
-            Section {
                 Picker("Reviewer service", selection: Binding(get: { app.state.settings.reviewerConnectionID }, set: { app.state.settings.reviewerConnectionID = $0; app.saveState() })) {
                     Text("Automatic").tag(UUID?.none)
                     ForEach(app.state.connections) { Text($0.name).tag(Optional($0.id)) }
@@ -78,7 +75,6 @@ extension AgentEngine {
         switch self {
         case .service(let id): return id.uuidString
         case .onDevice(let id): return "local-" + id.uuidString
-        case .remote(let id, let k): return "remote-\(id.uuidString)-\(k.rawValue)"
         }
     }
 }
@@ -259,94 +255,6 @@ struct LocalModelsView: View {
         .navigationTitle("On-device models")
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data]) { r in
             if case .success(let u) = r { Task { note = "Checking…"; note = await dl.importFile(u) } }
-        }
-    }
-}
-
-struct ComputersView: View {
-    @Environment(AppModel.self) private var app
-    @State private var name = ""
-    @State private var host = ""
-    @State private var user = ""
-    @State private var port = "22"
-
-    var body: some View {
-        Form {
-            Section {
-                Text(SSHKeys.authorizedKeysLine).font(.caption.monospaced()).textSelection(.enabled)
-                Button("Copy key line", systemImage: "doc.on.doc") { UIPasteboard.general.string = SSHKeys.authorizedKeysLine }
-            } header: { Text("This iPhone's key") } footer: {
-                Text("Add this line to ~/.ssh/authorized_keys on the computer. Buddy connects as that user with this key only (no passwords). On a Mac, turn on System Settings → General → Sharing → Remote Login. Tailscale or your home network make the computer reachable.")
-            }
-            Section("Computers") {
-                ForEach(app.state.computers) { c in
-                    NavigationLink { ComputerDetail(id: c.id) } label: {
-                        VStack(alignment: .leading) {
-                            Text(c.name)
-                            Text("\(c.user)@\(c.host):\(c.port)").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .onDelete { app.state.computers.remove(atOffsets: $0); app.saveState() }
-            }
-            Section("Add a computer") {
-                TextField("Name", text: $name)
-                TextField("Host (name or address)", text: $host).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                TextField("User", text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("Port", text: $port).keyboardType(.numberPad)
-                Button("Add") {
-                    app.state.computers.append(Computer(name: name.isEmpty ? host : name, host: host, port: Int(port) ?? 22, user: user))
-                    app.saveState(); name = ""; host = ""; user = ""; port = "22"
-                }.disabled(host.isEmpty || user.isEmpty)
-            }
-        }
-        .navigationTitle("Computers")
-    }
-}
-
-struct ComputerDetail: View {
-    @Environment(AppModel.self) private var app
-    let id: UUID
-    @State private var report = ""
-    @State private var checking = false
-
-    var body: some View {
-        if let i = app.state.computers.firstIndex(where: { $0.id == id }) {
-            let c = app.state.computers[i]
-            Form {
-                Section {
-                    TextField("Name", text: Binding(get: { c.name }, set: { app.state.computers[i].name = $0; app.saveState() }))
-                    TextField("Default folder", text: Binding(get: { c.defaultDirectory }, set: { app.state.computers[i].defaultDirectory = $0; app.saveState() }))
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                Section {
-                    Button(checking ? "Checking…" : "Check connection") {
-                        Task {
-                            checking = true; defer { checking = false }
-                            do {
-                                let r = try await SSHService.check(c)
-                                if app.state.computers[i].hostKey == nil { app.state.computers[i].hostKey = r.hostKey }
-                                app.state.computers[i].agents = r.agents; app.saveState()
-                                report = r.report
-                            } catch { report = error.localizedDescription }
-                        }
-                    }.disabled(checking)
-                    if !report.isEmpty { Text(report).font(.caption.monospaced()) }
-                    if let k = c.hostKey {
-                        Text("Host key: \(k.prefix(60))…").font(.caption2).foregroundStyle(.secondary)
-                        Button("Forget host key", role: .destructive) { app.state.computers[i].hostKey = nil; app.saveState() }
-                    }
-                } footer: { Text("The first connection remembers the computer's host key; later ones must match it.") }
-                Section("Agents found") {
-                    ForEach(RemoteAgentKind.allCases, id: \.self) { k in
-                        LabeledContent(k.title, value: c.agents.contains(k) ? "Installed" : "Not found")
-                    }
-                    Text("Install them on the computer: Claude Code (npm install -g @anthropic-ai/claude-code) and Codex (npm install -g @openai/codex), then sign in there once.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section { NavigationLink("Terminal") { TerminalView(computer: c) } }
-            }
-            .navigationTitle(c.name)
         }
     }
 }

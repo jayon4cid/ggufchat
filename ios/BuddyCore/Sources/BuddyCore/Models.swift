@@ -6,8 +6,6 @@ public enum AgentEngine: Codable, Hashable, Sendable {
     case service(connectionID: UUID)
     /// A GGUF model on this iPhone (llama.cpp).
     case onDevice(modelID: UUID)
-    /// Claude Code or Codex on one of your computers, over SSH, on your own plan.
-    case remote(computerID: UUID, kind: RemoteAgentKind)
 }
 
 public struct Attachment: Codable, Hashable, Sendable, Identifiable {
@@ -104,9 +102,6 @@ public struct Chat: Codable, Hashable, Sendable, Identifiable {
     public var toolOverrides: [String: Bool]
     /// Targets allowed without asking until the task ends.
     public var allowedWithoutAsking: Set<String>
-    public var remoteSessionID: String?
-    public var remoteDirectory: String?
-    public var remotePermission: RemotePermission
     public var team: TeamConfig?
     public var items: [ChatItem]
     /// The conversation as the model sees it.
@@ -118,7 +113,6 @@ public struct Chat: Codable, Hashable, Sendable, Identifiable {
         self.pinned = false; self.archived = false; self.incognito = false; self.unread = false
         self.engine = engine; self.model = model; self.approvalMode = .ask; self.lite = false
         self.toolOverrides = [:]; self.allowedWithoutAsking = []
-        self.remoteSessionID = nil; self.remoteDirectory = nil; self.remotePermission = .readOnly
         self.team = nil; self.items = []; self.history = []; self.draft = ""
     }
 
@@ -260,25 +254,6 @@ public struct ServiceConnection: Codable, Hashable, Sendable, Identifiable {
 
     public var pickerModels: [ModelInfo] { shownModels.isEmpty ? models : models.filter { shownModels.contains($0.id) } }
     public var isPrivate: Bool { cost == .privateServer }
-}
-
-// MARK: computers
-
-/// One of the user's computers, reached over SSH (Buddy's "Computers agents can work on").
-public struct Computer: Codable, Hashable, Sendable, Identifiable {
-    public var id: UUID
-    public var name: String
-    public var host: String
-    public var port: Int
-    public var user: String
-    /// The host key accepted the first time (OpenSSH format); later connections must match it.
-    public var hostKey: String?
-    public var defaultDirectory: String
-    public var agents: Set<RemoteAgentKind>
-    public init(id: UUID = UUID(), name: String, host: String, port: Int = 22, user: String, defaultDirectory: String = "~") {
-        self.id = id; self.name = name; self.host = host; self.port = port; self.user = user
-        self.hostKey = nil; self.defaultDirectory = defaultDirectory; self.agents = []
-    }
 }
 
 // MARK: models on this phone

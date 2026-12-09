@@ -39,8 +39,6 @@ final class Engines {
                 throw EngineError.missing("That model isn't downloaded. Settings → Agents and models → Models on this iPhone.")
             }
             return BuiltProvider(provider: LocalLLMProvider(path: app.store.modelURL(lm).path), model: lm.name, maxTokens: 1024, lite: true, isLocal: true)
-        case .remote:
-            throw EngineError.missing("Remote agents run through SSH, not here.")
         }
     }
 

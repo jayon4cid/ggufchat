@@ -16,7 +16,6 @@ enum ToolKit {
         for t in scheduleTools(chatID: chatID) { reg.add(t) }
         reg.add(addRule(chatID: chatID))
         for t in routineTools() { reg.add(t) }
-        if !state.computers.isEmpty { reg.add(runOnComputer(state.computers)) }
         if !lite {
             for t in await mcpTools(state.mcpServers.filter(\.enabled)) { reg.add(t) }
             if chat.team != nil { reg.add(TeamTools.delegate(runMember: memberRunner(chatID: chatID))) }
@@ -143,25 +142,6 @@ enum ToolKit {
         return [list, run]
     }
 
-    // MARK: computers
-
-    static func runOnComputer(_ computers: [Computer]) -> ClosureTool {
-        let names = computers.map(\.name)
-        return ClosureTool(
-            name: "run_on_computer",
-            description: "Run a shell command on one of the user's computers over SSH (\(names.joined(separator: ", "))). The user approves every command. Output is cut at 200 KB; commands stop after 5 minutes.",
-            schema: Schema.object(["computer": Schema.string("Computer name", enumValues: names),
-                                   "command": Schema.string("Shell command")], required: ["computer", "command"]),
-            group: "Computers", risk: .remoteCommand,
-            target: { "Computer: " + ($0["computer"]?.stringValue ?? "") },
-            summary: { "On \($0["computer"]?.stringValue ?? ""): \($0["command"]?.stringValue ?? "")" }) { input, _ in
-            let n = input["computer"]?.stringValue ?? ""
-            guard let c = computers.first(where: { $0.name == n }) else { return .error("No computer called \(n).") }
-            let r = try await SSHService.run(input["command"]?.stringValue ?? "", on: c)
-            return ToolOutput("exit \(r.exitCode)\n\(r.output)", isError: r.exitCode != 0)
-        }
-    }
-
     // MARK: MCP
 
     static func mcpTools(_ servers: [MCPServerConfig]) async -> [any AgentTool] {
@@ -205,7 +185,6 @@ enum ToolKit {
         guard var chat = app.chat(chatID) else { throw EngineError.missing("The chat is gone.") }
         let member = chat.team?.members.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
         guard let engine = member?.engine ?? chat.engine else { throw EngineError.missing("No agent set up.") }
-        if case .remote = engine { throw EngineError.missing("Team members can't be computer agents; give the member a service or on-device model.") }
         let built = try await Engines.shared.provider(for: engine, model: member?.model ?? chat.model, model: app)
         chat.team = nil
         var tools = await registry(for: chat, model: app, lite: built.lite)

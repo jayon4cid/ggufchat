@@ -52,7 +52,7 @@ struct ChatsView: View {
             .overlay {
                 if app.chats.isEmpty {
                     ContentUnavailableView("No chats yet", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("Ask Buddy to do something on your phone, on the web or on your computer."))
+                                           description: Text("Ask Buddy to do something on your phone or on the web."))
                 }
             }
             .searchable(text: $query, prompt: "Search chats")
@@ -112,7 +112,7 @@ struct ChatsView: View {
     }
 }
 
-/// A new chat: pick the agent (a service, an on-device model, or Claude Code / Codex on a computer).
+/// A new chat: pick the agent (a service or an on-device model).
 struct NewChatSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -158,11 +158,6 @@ struct EnginePicker: View {
             ForEach(app.state.localModels.filter(\.downloaded)) { m in
                 Text("\(m.name) · on this iPhone").tag(Optional(AgentEngine.onDevice(modelID: m.id)))
             }
-            ForEach(app.state.computers) { pc in
-                ForEach(Array(pc.agents).sorted { $0.rawValue < $1.rawValue }, id: \.self) { k in
-                    Text("\(k.title) on \(pc.name)").tag(Optional(AgentEngine.remote(computerID: pc.id, kind: k)))
-                }
-            }
         }
         .onChange(of: engine) { _, e in model = e.flatMap(app.defaultModel(for:)) }
         if case .service(let id) = engine, let c = app.state.connections.first(where: { $0.id == id }) {
@@ -174,11 +169,7 @@ struct EnginePicker: View {
                 Picker("Model", selection: $model) { ForEach(list, id: \.self) { Text($0).tag(Optional($0)) } }
             }
         }
-        if case .remote = engine {
-            TextField("Model (empty: the CLI's default)", text: Binding(get: { model ?? "" }, set: { model = $0.isEmpty ? nil : $0 }))
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-        }
-        if app.state.connections.isEmpty && app.state.localModels.isEmpty && app.state.computers.isEmpty {
+        if app.state.connections.isEmpty && app.state.localModels.isEmpty {
             Text("Add an agent first in Settings → Agents and models.").foregroundStyle(.secondary)
         }
     }

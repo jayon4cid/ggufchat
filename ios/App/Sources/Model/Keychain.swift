@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// API keys, MCP keys and the SSH key live here only: never in files, backups or Linux.
+/// API keys and MCP keys live here only: never in files or backups.
 enum Keychain {
     static let service = "Buddy"
 
@@ -35,5 +35,4 @@ enum Keychain {
 
     static func serviceKeyAccount(_ id: UUID) -> String { "service-key-\(id.uuidString)" }
     static func mcpKeyAccount(_ id: UUID) -> String { "mcp-key-\(id.uuidString)" }
-    static let sshKeyAccount = "ssh-ed25519"
 }

@@ -1,58 +1,6 @@
 import XCTest
 @testable import BuddyCore
 
-final class RemoteAgentTests: XCTestCase {
-    func testShellQuote() {
-        XCTAssertEqual(Shell.quote("abc-1.txt"), "abc-1.txt")
-        XCTAssertEqual(Shell.quote("it's"), "'it'\\''s'")
-        XCTAssertEqual(Shell.quote(""), "''")
-        XCTAssertEqual(Shell.quote("a b\nc"), "'a b\nc'")
-    }
-
-    func testClaudeCommand() {
-        let c = RemoteAgentCommand.build(kind: .claudeCode, prompt: "fix it's bug", directory: "~/src/app", sessionID: "abc",
-                                         model: "opus", permission: .editFiles, systemPrompt: nil)
-        XCTAssertTrue(c.hasPrefix("sh -lc '"))
-        XCTAssertTrue(c.contains("cd ~/src/app && claude -p"))
-        XCTAssertTrue(c.contains("--permission-mode acceptEdits"))
-        XCTAssertTrue(c.contains("--resume abc"))
-        XCTAssertTrue(c.contains("--output-format stream-json --verbose"))
-    }
-
-    func testCodexCommandResume() {
-        let c = RemoteAgentCommand.build(kind: .codex, prompt: "go", directory: "~", sessionID: "t-1", model: nil, permission: .readOnly, systemPrompt: "sys")
-        XCTAssertTrue(c.contains("codex exec -s read-only --json --skip-git-repo-check resume -- t-1 go"))
-        let first = RemoteAgentCommand.build(kind: .codex, prompt: "go", directory: "/tmp", sessionID: nil, model: "gpt-5", permission: .full, systemPrompt: "sys")
-        XCTAssertTrue(first.contains("cd /tmp && codex exec -m gpt-5 -s danger-full-access"))
-        XCTAssertTrue(first.contains("User message from Buddy"))
-    }
-
-    func testClaudeStreamParser() {
-        let p = ClaudeCodeStreamParser()
-        XCTAssertEqual(p.parse(line: #"{"type":"system","subtype":"init","session_id":"s1","tools":[]}"#), [.session("s1")])
-        XCTAssertEqual(p.parse(line: #"{"type":"assistant","message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls -la"}}]},"parent_tool_use_id":null}"#),
-                       [.text("Looking"), .toolUse(name: "Bash", summary: "Bash: ls -la")])
-        XCTAssertEqual(p.parse(line: #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"a.txt"}]}]},"parent_tool_use_id":null}"#),
-                       [.toolResult(text: "a.txt", isError: false)])
-        XCTAssertEqual(p.parse(line: #"{"type":"assistant","message":{"content":[{"type":"text","text":"sub"}]},"parent_tool_use_id":"x"}"#), [])
-        XCTAssertEqual(p.parse(line: #"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.03},"seven_day":{"utilization":0.71}}}}"#),
-                       [.usage(fiveHour: 0.03, sevenDay: 0.71)])
-        XCTAssertEqual(p.parse(line: #"{"duration_ms":1,"is_error":false,"subtype":"success","type":"result","session_id":"s1","total_cost_usd":0.12,"result":"done"}"#),
-                       [.session("s1"), .finished(isError: false, message: nil, costUSD: 0.12)])
-        XCTAssertEqual(p.parse(line: "not json"), [])
-    }
-
-    func testCodexStreamParser() {
-        let p = CodexStreamParser()
-        XCTAssertEqual(p.parse(line: #"{"type":"thread.started","thread_id":"th"}"#), [.session("th")])
-        XCTAssertEqual(p.parse(line: #"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"hi"}}"#), [.text("hi")])
-        XCTAssertEqual(p.parse(line: #"{"type":"item.started","item":{"type":"command_execution","command":"ls"}}"#), [.toolUse(name: "shell", summary: "shell: ls")])
-        XCTAssertEqual(p.parse(line: #"{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"x","exit_code":1}}"#), [.toolResult(text: "x", isError: true)])
-        let failed = #"{"type":"turn.failed","error":{"message":"{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'x' model is not supported.\"}}"}}"#
-        XCTAssertEqual(p.parse(line: failed), [.finished(isError: true, message: "The 'x' model is not supported.", costUSD: nil)])
-    }
-}
-
 final class MCPTests: XCTestCase {
     func testInitializeListAndCallOverSSE() async throws {
         let t = FakeTransport([
@@ -229,7 +177,6 @@ final class BackupTests: XCTestCase {
         var here = AppSettings()
         here.trust = ["Messages": .hard]
         here.alwaysAskTargets = ["Mail"]
-        let comp = Computer(name: "Mac", host: "mac", user: "me")
         let conn = ServiceConnection(preset: ServicePreset.preset("anthropic")!)
         var theirs = AppSettings()
         theirs.trust = ["Messages": .trust, "web: a.com": .trust]
@@ -237,11 +184,11 @@ final class BackupTests: XCTestCase {
         var chat = Chat(title: "t", engine: .service(connectionID: UUID())); chat.approvalMode = .routineAllowed
         var secret = Chat(title: "s"); secret.incognito = true
         let rule = MessageRule(name: "r", instruction: "i", approval: .dontAsk)
-        let archive = BackupArchive(appVersion: "1", chats: [chat, secret], settings: theirs, connections: [conn], computers: [comp], mcpServers: [],
+        let archive = BackupArchive(appVersion: "1", chats: [chat, secret], settings: theirs, connections: [conn], mcpServers: [],
                                     schedules: [], scheduledMessages: [], rules: [rule], routines: [], skills: [])
         let round = try BackupArchive.decode(try archive.encoded())
         XCTAssertEqual(round.chats.count, 1)   // no incognito chats
-        let r = BackupRestore.merge(round, into: .init(settings: here, connections: [conn], computers: [comp], mcpServers: [], rules: []))
+        let r = BackupRestore.merge(round, into: .init(settings: here, connections: [conn], mcpServers: [], rules: []))
         XCTAssertEqual(r.settings.trust["Messages"], .hard)
         XCTAssertEqual(r.settings.trust["web: a.com"], .smart)   // stricter of Trust and this phone's default
         XCTAssertEqual(r.settings.alwaysAskTargets, ["Mail", "Shortcuts"])

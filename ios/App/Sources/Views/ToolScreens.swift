@@ -71,33 +71,3 @@ struct BrowserScreen: View {
         }
     }
 }
-
-/// A plain shell on one of your computers (no full-screen programs: there's no terminal emulator).
-struct TerminalView: View {
-    let computer: Computer
-    @State private var session: TerminalSession?
-    @State private var line = ""
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { p in
-                ScrollView {
-                    Text(session?.output ?? "Connecting…").font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8).id("end")
-                }
-                .background(Color.black).foregroundStyle(.green)
-                .onChange(of: session?.output) { _, _ in p.scrollTo("end", anchor: .bottom) }
-            }
-            HStack {
-                Button("^C") { session?.sendControl("c") }.buttonStyle(.bordered)
-                TextField("command", text: $line).textInputAutocapitalization(.never).autocorrectionDisabled().font(.body.monospaced())
-                    .onSubmit { session?.send(line + "\n"); line = "" }
-                Button("Tab") { session?.send(line + "\t"); line = "" }.buttonStyle(.bordered)
-            }.padding(8)
-        }
-        .navigationTitle(computer.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { let s = TerminalSession(computer: computer); session = s; s.start() }
-        .onDisappear { session?.close() }
-    }
-}

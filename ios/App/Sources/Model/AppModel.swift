@@ -42,7 +42,6 @@ final class AppModel {
     var banner: String?
     var listenRequested = false
     var isActive = true
-    var planUsage: (fiveHour: Double?, sevenDay: Double?) = (nil, nil)
 
     private init() {
         state = store.loadState()
@@ -112,7 +111,6 @@ final class AppModel {
             if let m = state.settings.defaultModels[id.uuidString] { return m }
             return state.connections.first { $0.id == id }?.defaultModel
         case .onDevice(let id): return state.localModels.first { $0.id == id }?.name
-        case .remote: return nil
         }
     }
 
@@ -121,7 +119,6 @@ final class AppModel {
         switch e {
         case .service(let id): return state.connections.first { $0.id == id }?.name ?? "Missing service"
         case .onDevice(let id): return (state.localModels.first { $0.id == id }?.name ?? "Model") + " · on this iPhone"
-        case .remote(let id, let kind): return "\(kind.title) on \(state.computers.first { $0.id == id }?.name ?? "computer")"
         }
     }
 
@@ -132,8 +129,6 @@ final class AppModel {
             guard let c = state.connections.first(where: { $0.id == id }), !c.isPrivate else { return nil }
             return (c.presetID + "|" + c.baseURL, c.name)
         case .onDevice: return nil
-        case .remote(let id, let kind):
-            return ("remote|\(id)|\(kind.rawValue)", "\(kind.title) on your computer (it sends your messages to \(kind == .claudeCode ? "Anthropic" : "OpenAI"))")
         }
     }
 
@@ -189,12 +184,7 @@ final class AppModel {
             guard let self else { return }
             var finalText: String?
             do {
-                switch engine {
-                case .remote(let computerID, let kind):
-                    finalText = try await RemoteRunner.run(model: self, chatID: chatID, computerID: computerID, kind: kind, prompt: prompt, attachments: attachments)
-                default:
-                    finalText = try await self.runAgent(chatID: chatID, engine: engine, prompt: prompt, attachments: attachments, scheduled: scheduled)
-                }
+                finalText = try await self.runAgent(chatID: chatID, engine: engine, prompt: prompt, attachments: attachments, scheduled: scheduled)
             } catch is CancellationError {
                 self.update(chatID) { $0.append(.note("Stopped.")) }
             } catch let e as LLMError where e == .cancelled {

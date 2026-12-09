@@ -24,16 +24,6 @@ settings:
 packages:
   BuddyCore:
     path: BuddyCore
-  Citadel:
-    url: https://github.com/orlandos-nl/Citadel
-    exactVersion: 0.12.1
-  # The swift-nio-ssh fork Citadel 0.12.1 itself uses (same identity, so one copy).
-  swift-nio-ssh:
-    url: https://github.com/Wellz26/swift-nio-ssh
-    minorVersion: 0.3.4
-  swift-nio:
-    url: https://github.com/apple/swift-nio
-    from: 2.81.0
 
 targets:
   Buddy:
@@ -52,11 +42,6 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Buddy
     dependencies:
       - package: BuddyCore
-      - package: Citadel
-      - package: swift-nio-ssh
-        product: NIOSSH
-      - package: swift-nio
-        product: NIOCore
       - target: BuddyWidgets
       - target: BuddyShare
     entitlements:
@@ -92,7 +77,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
           - $(PRODUCT_BUNDLE_IDENTIFIER).agentrun
-        # SSH uses standard encryption (exempt under the mass-market / standard-protocol rules) — review for your own export filing.
+        # Only HTTPS (the OS's own encryption): exempt. Review for your own export filing.
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: Buddy listens when you tap the microphone or start a voice chat.
         NSSpeechRecognitionUsageDescription: Buddy turns what you say into text for your message.
@@ -104,7 +89,7 @@ targets:
         NSAppleMusicUsageDescription: Buddy plays music from your Apple Music library when you ask.
         NSAlarmKitUsageDescription: Buddy sets alarms and timers when you ask.
         NSPhotoLibraryAddUsageDescription: Buddy saves images you ask it to save.
-        NSLocalNetworkUsageDescription: Buddy connects to AI servers and computers on your network that you add (Ollama, LM Studio, SSH).
+        NSLocalNetworkUsageDescription: Buddy connects to AI servers on your network that you add (Ollama, LM Studio, llama.cpp).
 
   BuddyWidgets:
     type: app-extension

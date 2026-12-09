@@ -78,15 +78,13 @@ public struct ApprovalPolicy: Sendable {
                 case .ask: return .ask(reason: "A message rule wants to send this.")
                 case .countdown, .dontAsk: return .review
                 }
-            case .destructive, .money, .remoteCommand:
-                return .deny(reason: "A message rule's run can't pay, buy, delete or run commands.")
+            case .destructive, .money:
+                return .deny(reason: "A message rule's run can't pay, buy or delete.")
             }
         }
         switch risk {
         case .readOnly, .local:
             return .allow
-        case .remoteCommand:
-            return .ask(reason: "Every command on a computer shows on a card first.")
         case .money:
             return .ask(reason: "Paying, buying and ordering always ask.")
         case .destructive:

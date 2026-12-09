@@ -2,7 +2,7 @@ import SwiftUI
 import BuddyCore
 
 /// A chat's own settings: agent and model, approvals, Lite mode, tools, team, schedules,
-/// the computer folder for Claude Code / Codex, the steps taken, and saving a routine.
+/// the steps taken, and saving a routine.
 struct ChatOptionsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +14,7 @@ struct ChatOptionsView: View {
             if let chat = app.chat(chatID) {
                 Form {
                     Section("Agent") {
-                        EnginePicker(engine: Binding(get: { chat.engine }, set: { e in app.update(chatID) { $0.engine = e; $0.remoteSessionID = nil } }),
+                        EnginePicker(engine: Binding(get: { chat.engine }, set: { e in app.update(chatID) { $0.engine = e } }),
                                      model: Binding(get: { chat.model }, set: { m in app.update(chatID) { $0.model = m } }))
                     }
                     Section {
@@ -27,30 +27,19 @@ struct ChatOptionsView: View {
                             }
                         }
                     } header: { Text("Approvals") } footer: {
-                        Text("Ask: Buddy asks before anything outward (send, post, buy, delete). Routine allowed: everyday steps run without a card, and you still see each. Always ask: every step waits for you. Payments and computer commands always ask.")
+                        Text("Ask: Buddy asks before anything outward (send, post, buy, delete). Routine allowed: everyday steps run without a card, and you still see each. Always ask: every step waits for you. Payments always ask.")
                     }
-                    if case .remote = chat.engine {
-                        Section("Computer") {
-                            TextField("Project folder", text: Binding(get: { chat.remoteDirectory ?? "" }, set: { d in app.update(chatID) { $0.remoteDirectory = d.isEmpty ? nil : d } }))
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            Picker("Agent may", selection: Binding(get: { chat.remotePermission }, set: { p in app.update(chatID) { $0.remotePermission = p } })) {
-                                ForEach(RemotePermission.allCases, id: \.self) { Text($0.title).tag($0) }
-                            }
-                            if chat.remoteSessionID != nil { Button("Start a new session") { app.update(chatID) { $0.remoteSessionID = nil } } }
+                    Section {
+                        Toggle("Lite mode", isOn: Binding(get: { chat.lite }, set: { v in app.update(chatID) { $0.lite = v } }))
+                    } footer: { Text("A shorter prompt and fewer tools, for small or on-device models.") }
+                    Section("Tools in this chat") {
+                        ForEach(ToolCatalog.groups, id: \.name) { g in
+                            Toggle(g.name, isOn: Binding(
+                                get: { g.tools.allSatisfy { chat.toolOverrides[$0] ?? app.state.settings.isToolOn($0) } },
+                                set: { on in app.update(chatID) { c in for t in g.tools { c.toolOverrides[t] = on } } }))
                         }
-                    } else {
-                        Section {
-                            Toggle("Lite mode", isOn: Binding(get: { chat.lite }, set: { v in app.update(chatID) { $0.lite = v } }))
-                        } footer: { Text("A shorter prompt and fewer tools, for small or on-device models.") }
-                        Section("Tools in this chat") {
-                            ForEach(ToolCatalog.groups, id: \.name) { g in
-                                Toggle(g.name, isOn: Binding(
-                                    get: { g.tools.allSatisfy { chat.toolOverrides[$0] ?? app.state.settings.isToolOn($0) } },
-                                    set: { on in app.update(chatID) { c in for t in g.tools { c.toolOverrides[t] = on } } }))
-                            }
-                        }
-                        Section("Team") { NavigationLink("Team") { TeamEditor(chatID: chatID) } }
                     }
+                    Section("Team") { NavigationLink("Team") { TeamEditor(chatID: chatID) } }
                     Section("Automation") {
                         NavigationLink("Scheduled tasks for this chat") { SchedulesView(chatID: chatID) }
                         let n = app.state.scheduledMessages.filter { $0.chatID == chatID }.count
@@ -69,7 +58,7 @@ struct ChatOptionsView: View {
                     }
                     Section {
                         Toggle("Incognito", isOn: Binding(get: { chat.incognito }, set: { v in app.update(chatID) { $0.incognito = v } }))
-                        Button("Clear the agent's memory of this chat") { app.update(chatID) { $0.history = []; $0.remoteSessionID = nil; $0.append(.note("Memory cleared.")) } }
+                        Button("Clear the agent's memory of this chat") { app.update(chatID) { $0.history = []; $0.append(.note("Memory cleared.")) } }
                         Button("Delete chat", role: .destructive) { app.deleteChat(chatID); dismiss() }
                     }
                 }
@@ -101,7 +90,6 @@ enum ToolCatalog {
         .init(name: "Schedules", tools: ["schedule_message", "list_scheduled_messages", "cancel_scheduled_message"]),
         .init(name: "Message rules", tools: ["add_message_rule"]),
         .init(name: "Routines", tools: ["list_routines", "run_routine"]),
-        .init(name: "Computers (SSH)", tools: ["run_on_computer"]),
     ]
 }
 

@@ -22,10 +22,9 @@ final class ApprovalPolicyTests: XCTestCase {
                        .ask(reason: "Mail is on your always-ask list."))
     }
 
-    func testMoneyAndCommandsAlwaysAsk() {
+    func testMoneyAlwaysAsks() {
         for t in TrustLevel.allCases { for m in ChatApprovalMode.allCases {
             if case .ask = p.decide(risk: .money, target: "x", trust: t, mode: m, freshConfirm: true) {} else { XCTFail("money \(t) \(m)") }
-            if case .ask = p.decide(risk: .remoteCommand, target: "x", trust: t, mode: m, freshConfirm: true) {} else { XCTFail("cmd \(t) \(m)") }
         } }
     }
 

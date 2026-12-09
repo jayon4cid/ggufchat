@@ -227,7 +227,7 @@ public final class AgentRunner: @unchecked Sendable {
         let decision = ApprovalPolicy().decide(
             risk: risk, target: target, trust: trustFor(target), mode: options.mode,
             isRuleRun: options.isRuleRun, ruleApproval: options.ruleApproval,
-            freshConfirm: risk >= .outward && risk != .remoteCommand ? peekFreshConfirm() : false,
+            freshConfirm: risk >= .outward ? peekFreshConfirm() : false,
             alwaysAskTargets: options.alwaysAskTargets, readOnlyMember: options.readOnlyMember)
 
         var allowed = false

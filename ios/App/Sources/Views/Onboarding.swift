@@ -14,7 +14,7 @@ struct OnboardingView: View {
                 card(1, "hand.raised", "You stay in charge",
                      "Before anything is sent, posted, bought or deleted, Buddy shows you a card and waits. Messages and emails open in Apple's own sheet: you tap Send.")
                 card(2, "cpu", "Pick the brain",
-                     "Use your own key for Anthropic, OpenAI, OpenRouter, Google and others; a server on your network; a small model on this iPhone; or Claude Code and Codex on your computer.")
+                     "Use your own key for Anthropic, OpenAI, OpenRouter, Google and others, a server on your network, or a small model on this iPhone.")
                 VStack(spacing: 16) {
                     Image(systemName: "key").font(.system(size: 54)).foregroundStyle(.tint)
                     Text("Add your first agent").font(.title.bold())
@@ -58,11 +58,10 @@ enum Guide {
     - **Messages and Mail**: Buddy writes, Apple's sheet opens, and you tap Send.
     - **Calendar, alarms and timers, contacts, location, camera, Apple Music, clipboard, notifications.** iOS asks you once for each.
     - **Files** in Buddy's folder (also in the Files app under On My iPhone → Buddy).
-    - **Your computers** over SSH: run commands (each one asks first), or chat with Claude Code or Codex there.
     - **MCP servers** over HTTPS, and **skills** (SKILL.md files).
 
     ## Approvals
-    Each chat has a mode: **Ask** (outward steps wait for you), **Routine allowed** (everyday steps run without a card) or **Always ask**. Per app, **Trust**, **Hard** or **Smart** (a second model checks each step). Payments and computer commands always ask. Approving from a notification needs your iPhone unlocked.
+    Each chat has a mode: **Ask** (outward steps wait for you), **Routine allowed** (everyday steps run without a card) or **Always ask**. Per app, **Trust**, **Hard** or **Smart** (a second model checks each step). Payments always ask. Approving from a notification needs your iPhone unlocked.
 
     ## Working in the background
     While a task you started runs, Buddy keeps going when you leave the app (iOS 26 shows its progress; earlier versions allow about 30 seconds). The Live Activity shows the current step and a Stop button. Cards come as notifications.

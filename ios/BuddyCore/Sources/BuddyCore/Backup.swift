@@ -1,7 +1,7 @@
 import Foundation
 
 /// Backup and move: one file with chats, settings, rules, schedules, routines, skills.
-/// Sign-ins, API keys and SSH keys are never in it.
+/// Sign-ins and API keys are never in it.
 public struct BackupArchive: Codable, Sendable {
     public var format = 1
     public var created = Date()
@@ -9,7 +9,6 @@ public struct BackupArchive: Codable, Sendable {
     public var chats: [Chat]
     public var settings: AppSettings
     public var connections: [ServiceConnection]
-    public var computers: [Computer]
     public var mcpServers: [MCPServerConfig]
     public var schedules: [TaskSchedule]
     public var scheduledMessages: [ScheduledMessage]
@@ -17,13 +16,13 @@ public struct BackupArchive: Codable, Sendable {
     public var routines: [Routine]
     public var skills: [Skill]
 
-    public init(appVersion: String, chats: [Chat], settings: AppSettings, connections: [ServiceConnection], computers: [Computer],
+    public init(appVersion: String, chats: [Chat], settings: AppSettings, connections: [ServiceConnection],
                 mcpServers: [MCPServerConfig], schedules: [TaskSchedule], scheduledMessages: [ScheduledMessage],
                 rules: [MessageRule], routines: [Routine], skills: [Skill]) {
         self.appVersion = appVersion
         // Incognito chats never go into a backup.
         self.chats = chats.filter { !$0.incognito }
-        self.settings = settings; self.computers = computers
+        self.settings = settings
         self.connections = connections.map { var c = $0; c.hasKey = false; return c }
         self.mcpServers = mcpServers.map { var s = $0; s.hasKey = false; return s }
         self.schedules = schedules; self.scheduledMessages = scheduledMessages
@@ -49,11 +48,10 @@ public enum BackupRestore {
     public struct Current: Sendable {
         public var settings: AppSettings
         public var connections: [ServiceConnection]
-        public var computers: [Computer]
         public var mcpServers: [MCPServerConfig]
         public var rules: [MessageRule]
-        public init(settings: AppSettings, connections: [ServiceConnection], computers: [Computer], mcpServers: [MCPServerConfig], rules: [MessageRule]) {
-            self.settings = settings; self.connections = connections; self.computers = computers; self.mcpServers = mcpServers; self.rules = rules
+        public init(settings: AppSettings, connections: [ServiceConnection], mcpServers: [MCPServerConfig], rules: [MessageRule]) {
+            self.settings = settings; self.connections = connections; self.mcpServers = mcpServers; self.rules = rules
         }
     }
 
@@ -70,7 +68,7 @@ public enum BackupRestore {
     public static func merge(_ b: BackupArchive, into cur: Current) -> Result {
         var s = b.settings
         let here = cur.settings
-        // Safety settings, services, MCP servers and computers stay as they are on this phone.
+        // Safety settings, services and MCP servers stay as they are on this phone.
         s.reviewerConnectionID = here.reviewerConnectionID
         s.reviewerModel = here.reviewerModel
         s.aiConsent = here.aiConsent
@@ -88,14 +86,12 @@ public enum BackupRestore {
 
         // Restored chats start on Ask, and point only at engines that exist here.
         let known = Set(cur.connections.map(\.id))
-        let knownComputers = Set(cur.computers.map(\.id))
         let chats = b.chats.map { c -> Chat in
             var c = c
             c.approvalMode = .ask
             c.allowedWithoutAsking = []
             switch c.engine {
             case .service(let id)? where !known.contains(id): c.engine = nil
-            case .remote(let id, _)? where !knownComputers.contains(id): c.engine = nil; c.remoteSessionID = nil
             default: break
             }
             return c

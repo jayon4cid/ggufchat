@@ -354,7 +354,6 @@ enum ToolIcons {
         case "set_alarm", "start_timer": return "alarm"
         case "get_location": return "location"
         case "find_contact": return "person.crop.circle"
-        case "run_on_computer": return "terminal"
         case "delegate": return "person.3"
         case "music": return "music.note"
         case let t where t.contains("__"): return "puzzlepiece.extension"

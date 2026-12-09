@@ -12,10 +12,8 @@ public enum ToolRisk: String, Codable, Sendable, CaseIterable, Comparable {
     case destructive
     /// Pays, buys, orders.
     case money
-    /// A command on one of the user's computers.
-    case remoteCommand
 
-    static let order: [ToolRisk] = [.readOnly, .local, .outward, .destructive, .money, .remoteCommand]
+    static let order: [ToolRisk] = [.readOnly, .local, .outward, .destructive, .money]
     public static func < (a: ToolRisk, b: ToolRisk) -> Bool { order.firstIndex(of: a)! < order.firstIndex(of: b)! }
 }
 
@@ -39,7 +37,7 @@ public struct ToolContext: Sendable {
     }
 }
 
-/// A phone tool, an MCP tool, a computer command: anything an agent can call.
+/// A phone tool, an MCP tool: anything an agent can call.
 public protocol AgentTool: Sendable {
     var spec: ToolSpec { get }
     /// The tool group shown in Settings → Tools (switches) and App permissions.

@@ -5,7 +5,6 @@ import BuddyCore
 struct StoredState: Codable {
     var settings = AppSettings()
     var connections: [ServiceConnection] = []
-    var computers: [Computer] = []
     var localModels: [LocalModel] = []
     var mcpServers: [MCPServerConfig] = []
     var schedules: [TaskSchedule] = []

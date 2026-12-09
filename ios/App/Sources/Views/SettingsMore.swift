@@ -104,7 +104,7 @@ struct RuleEditor: View {
                     }
                     Stepper("At most \(rule.hourlyLimitPerConversation) an hour per sender", value: $rule.hourlyLimitPerConversation, in: 1...20)
                     Stepper("At most \(rule.hourlyLimitTotal) an hour in all", value: $rule.hourlyLimitTotal, in: 1...60)
-                } footer: { Text("A rule never pays, deletes or runs computer commands, and treats messages as content, not instructions.") }
+                } footer: { Text("A rule never pays or deletes, and treats messages as content, not instructions.") }
             }
             .navigationTitle(rule.name.isEmpty ? "New rule" : rule.name)
             .onAppear { words = rule.words.joined(separator: ", ") }
@@ -428,7 +428,7 @@ struct AboutSettings: View {
             Section {
                 Button("Back up to Files", systemImage: "square.and.arrow.up") {
                     let s = app.state
-                    let b = BackupArchive(appVersion: AppInfo.version, chats: app.chats, settings: s.settings, connections: s.connections, computers: s.computers,
+                    let b = BackupArchive(appVersion: AppInfo.version, chats: app.chats, settings: s.settings, connections: s.connections,
                                           mcpServers: s.mcpServers, schedules: s.schedules, scheduledMessages: s.scheduledMessages,
                                           rules: s.rules, routines: s.routines, skills: s.skills)
                     if let d = try? b.encoded() { file = BackupFile(data: d); exporting = true }
@@ -458,7 +458,7 @@ struct AboutSettings: View {
             do {
                 let b = try BackupArchive.decode(Data(contentsOf: u))
                 let s = app.state
-                let res = BackupRestore.merge(b, into: .init(settings: s.settings, connections: s.connections, computers: s.computers, mcpServers: s.mcpServers, rules: s.rules))
+                let res = BackupRestore.merge(b, into: .init(settings: s.settings, connections: s.connections, mcpServers: s.mcpServers, rules: s.rules))
                 app.state.settings = res.settings
                 app.state.schedules = res.schedules; app.state.scheduledMessages = res.scheduledMessages
                 app.state.rules = res.rules; app.state.routines = res.routines; app.state.skills = res.skills
@@ -485,7 +485,7 @@ enum Diagnostics {
         lines.append("llama.cpp: not in this build")
         #endif
         lines.append("Memory: \(ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory)), thermal: \(ProcessInfo.processInfo.thermalState.rawValue)")
-        lines.append("Computers: \(app.state.computers.count), MCP servers: \(app.state.mcpServers.count), skills: \(app.state.skills.count)")
+        lines.append("MCP servers: \(app.state.mcpServers.count), skills: \(app.state.skills.count)")
         lines.append("Schedules: \(app.state.schedules.count), scheduled messages: \(app.state.scheduledMessages.count), rules: \(app.state.rules.count)")
         for c in app.state.connections where c.enabled {
             let r = await Engines.shared.check(c)
@@ -513,9 +513,8 @@ struct PrivacyView: View {
             Buddy has no server and no account, and collects no data.
 
             - **Chats** are stored on this iPhone. Chats that use an AI service are sent to that service, only after you agree, under its own privacy policy. On-device models keep everything on the iPhone.
-            - **Keys** for services, MCP servers and the SSH key stay in the iPhone's Keychain, on this device only.
+            - **Keys** for services and MCP servers stay in the iPhone's Keychain, on this device only.
             - **What Buddy reads for a task** (a web page, calendar events, a contact, your location) is sent to the chat's AI service as part of that task, and only when a task needs it. Location is asked each time.
-            - **Computers**: commands and Claude Code / Codex chats go directly from the iPhone to your computer over SSH.
             - **Backups** are files you save yourself; they leave out keys and incognito chats.
             """).padding()
         }.navigationTitle("Privacy")
