@@ -1,0 +1,8 @@
+// Defaults. Put your own values in Config/Local.xcconfig (git-ignored):
+//   BUDDY_BUNDLE_PREFIX = com.yourname
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   BUDDY_REPORT_EMAIL = support@yourdomain
+BUDDY_BUNDLE_PREFIX = com.example
+BUDDY_REPORT_EMAIL =
+CODE_SIGN_STYLE = Automatic
+#include? "Local.xcconfig"

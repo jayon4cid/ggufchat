@@ -1,0 +1,43 @@
+name: iOS
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  core-linux:
+    name: BuddyCore tests (Linux)
+    runs-on: ubuntu-24.04
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+        working-directory: ios/BuddyCore
+
+  app:
+    name: App build (simulator)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests on macOS
+        run: swift test
+        working-directory: ios/BuddyCore
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Fetch llama.cpp
+        run: ./scripts/fetch-llama.sh
+        working-directory: ios
+      - name: Generate project
+        run: BUDDY_WITH_LLAMA=YES ./scripts/bootstrap.sh
+        working-directory: ios
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Buddy.xcodeproj -scheme Buddy \
+            -destination 'generic/platform=iOS Simulator' \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO build | tail -200

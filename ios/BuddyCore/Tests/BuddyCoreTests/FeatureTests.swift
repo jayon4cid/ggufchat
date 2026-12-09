@@ -202,6 +202,18 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(flat[3].content, "<tool_response>\nr\n</tool_response>")
     }
 
+    func testToolCallHoldback() {
+        let h = ToolCallHoldback()
+        var out: [String] = []
+        for p in ["Hello <", "b>", " ok <tool", "_call>{\"name\":\"x\"", "}</tool_call>"] { out += h.take(p) }
+        XCTAssertEqual(out.joined(), "Hello <b> ok ")
+        XCTAssertNil(h.flush())
+        XCTAssertTrue(h.full.hasSuffix("</tool_call>"))
+        let h2 = ToolCallHoldback()
+        XCTAssertEqual(h2.take("a <to").joined(), "a ")
+        XCTAssertEqual(h2.flush(), "<to")
+    }
+
     func testChatTitleAndTrim() {
         XCTAssertEqual(Chat.title(from: "  Book a table\nfor two"), "Book a table")
         var c = Chat()

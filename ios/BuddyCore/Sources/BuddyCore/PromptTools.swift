@@ -78,3 +78,37 @@ public enum LiteMode {
     public static let starterTools: Set<String> = ["confirm", "ask", "device_info", "open_url", "set_alarm", "start_timer",
                                                   "calendar_events", "notify", "schedule_message", "web_fetch", "run_shortcut", "clipboard_write"]
 }
+
+/// Streams a local model's text while holding back anything that may be the start of a tool call.
+public final class ToolCallHoldback: @unchecked Sendable {
+    private let lock = NSLock()
+    private var holdback = ""
+    public private(set) var full = ""
+    private var inCall = false
+    private static let tag = "<tool_call>"
+
+    public init() {}
+
+    public func take(_ piece: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        full += piece
+        guard !inCall else { return [] }
+        holdback += piece
+        if let r = holdback.range(of: Self.tag) {
+            let before = String(holdback[..<r.lowerBound])
+            inCall = true; holdback = ""
+            return before.isEmpty ? [] : [before]
+        }
+        let keep = (0...min(Self.tag.count, holdback.count)).reversed().first { $0 == 0 || Self.tag.hasPrefix(String(holdback.suffix($0))) } ?? 0
+        let out = String(holdback.dropLast(keep))
+        holdback = String(holdback.suffix(keep))
+        return out.isEmpty ? [] : [out]
+    }
+
+    public func flush() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard !inCall, !holdback.isEmpty else { return nil }
+        defer { holdback = "" }
+        return holdback
+    }
+}

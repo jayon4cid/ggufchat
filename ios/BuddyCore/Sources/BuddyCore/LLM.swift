@@ -108,7 +108,7 @@ extension LLMProvider {
 }
 
 /// Error-text helper shared by providers: pulls `error.message` out of a JSON error body.
-func serviceErrorMessage(_ data: Data) -> String {
+public func serviceErrorMessage(_ data: Data) -> String {
     if let j = JSONValue.parse(data) {
         if let m = j["error"]?["message"]?.stringValue { return m }
         if let m = j["error"]?.stringValue { return m }

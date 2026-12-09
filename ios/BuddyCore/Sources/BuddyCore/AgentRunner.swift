@@ -6,7 +6,7 @@ public enum AgentEvent: Sendable, Equatable {
     case thinkingDelta(String)
     /// The model finished one message (text and tool calls).
     case assistantMessage(LLMMessage)
-    case toolStarted(id: String, name: String, summary: String)
+    case toolStarted(id: String, name: String, summary: String, input: JSONValue)
     case toolFinished(id: String, name: String, output: String, isError: Bool)
     /// A line for the chat: "Sent without asking (Routine allowed)", "Reviewer: …".
     case note(String)
@@ -194,14 +194,14 @@ public final class AgentRunner: @unchecked Sendable {
         switch call.name {
         case "confirm":
             let action = call.input["action"]?.stringValue ?? call.input.jsonString
-            await onEvent(.toolStarted(id: call.id, name: "confirm", summary: action))
+            await onEvent(.toolStarted(id: call.id, name: "confirm", summary: action, input: call.input))
             let out = await confirm(action: action, ctx: ctx)
             await onEvent(.toolFinished(id: call.id, name: "confirm", output: out.text, isError: out.isError))
             return out
         case "ask":
             let q = call.input["question"]?.stringValue ?? ""
             let opts = (call.input["options"]?.arrayValue ?? []).compactMap(\.stringValue).prefix(4)
-            await onEvent(.toolStarted(id: call.id, name: "ask", summary: q))
+            await onEvent(.toolStarted(id: call.id, name: "ask", summary: q, input: call.input))
             if options.isRuleRun || options.memberName != nil {
                 let out = ToolOutput.error("You can't ask the user questions here; decide from what you know, or stop and say what you need.")
                 await onEvent(.toolFinished(id: call.id, name: "ask", output: out.text, isError: true))
@@ -221,7 +221,7 @@ public final class AgentRunner: @unchecked Sendable {
             return out
         }
         let summary = tool.summary(for: call.input)
-        await onEvent(.toolStarted(id: call.id, name: call.name, summary: summary))
+        await onEvent(.toolStarted(id: call.id, name: call.name, summary: summary, input: call.input))
         let risk = tool.risk(for: call.input)
         let target = tool.target(for: call.input)
         let decision = ApprovalPolicy().decide(

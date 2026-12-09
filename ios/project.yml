@@ -1,0 +1,177 @@
+# Buddy for iOS. Generate the Xcode project with XcodeGen:  ./scripts/bootstrap.sh
+# Set your own bundle prefix and team in Config/Local.xcconfig (see Config/Base.xcconfig).
+name: Buddy
+include:
+  # On-device models: run scripts/fetch-llama.sh first, then generate with BUDDY_WITH_LLAMA=YES.
+  - path: llama.yml
+    enable: ${BUDDY_WITH_LLAMA}
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  BuddyCore:
+    path: BuddyCore
+  Citadel:
+    url: https://github.com/orlandos-nl/Citadel
+    exactVersion: 0.12.1
+  # The swift-nio-ssh fork Citadel 0.12.1 itself uses (same identity, so one copy).
+  swift-nio-ssh:
+    url: https://github.com/Wellz26/swift-nio-ssh
+    minorVersion: 0.3.4
+  swift-nio:
+    url: https://github.com/apple/swift-nio
+    from: 2.81.0
+
+targets:
+  Buddy:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - Shared
+      - path: App/Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUDDY_BUNDLE_PREFIX).buddy
+        PRODUCT_NAME: Buddy
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Buddy
+    dependencies:
+      - package: BuddyCore
+      - package: Citadel
+      - package: swift-nio-ssh
+        product: NIOSSH
+      - package: swift-nio
+        product: NIOCore
+      - target: BuddyWidgets
+      - target: BuddyShare
+    entitlements:
+      path: App/Buddy.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.$(BUDDY_BUNDLE_PREFIX).buddy
+        # On-device models need more than the default memory limit.
+        com.apple.developer.kernel.increased-memory-limit: true
+        com.apple.developer.kernel.extended-virtual-addressing: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Buddy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        BuddyAppGroup: group.$(BUDDY_BUNDLE_PREFIX).buddy
+        BuddyReportEmail: $(BUDDY_REPORT_EMAIL)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes: [buddy]
+        LSApplicationQueriesSchemes: [shortcuts]
+        # Files Buddy writes show in the Files app (On My iPhone → Buddy).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
+          - $(PRODUCT_BUNDLE_IDENTIFIER).agentrun
+        # SSH uses standard encryption (exempt under the mass-market / standard-protocol rules) — review for your own export filing.
+        ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Buddy listens when you tap the microphone or start a voice chat.
+        NSSpeechRecognitionUsageDescription: Buddy turns what you say into text for your message.
+        NSCameraUsageDescription: Buddy takes a photo when you ask it to, for the chat.
+        NSLocationWhenInUseUsageDescription: Buddy uses your location only for a task you asked for, like directions or weather, and asks each time.
+        NSCalendarsFullAccessUsageDescription: Buddy reads and adds calendar events when you ask it to.
+        NSCalendarsWriteOnlyAccessUsageDescription: Buddy adds calendar events when you ask it to.
+        NSContactsUsageDescription: Buddy looks up a contact's number or email when you ask it to write to them.
+        NSAppleMusicUsageDescription: Buddy plays music from your Apple Music library when you ask.
+        NSAlarmKitUsageDescription: Buddy sets alarms and timers when you ask.
+        NSPhotoLibraryAddUsageDescription: Buddy saves images you ask it to save.
+        NSLocalNetworkUsageDescription: Buddy connects to AI servers and computers on your network that you add (Ollama, LM Studio, SSH).
+
+  BuddyWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets/Sources
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUDDY_BUNDLE_PREFIX).buddy.widgets
+        PRODUCT_NAME: BuddyWidgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
+        SKIP_INSTALL: YES
+    entitlements:
+      path: Widgets/BuddyWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.$(BUDDY_BUNDLE_PREFIX).buddy
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Buddy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BuddyAppGroup: group.$(BUDDY_BUNDLE_PREFIX).buddy
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  BuddyShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension/Sources
+      - Shared/AppGroup.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUDDY_BUNDLE_PREFIX).buddy.share
+        PRODUCT_NAME: BuddyShare
+        SKIP_INSTALL: YES
+    entitlements:
+      path: ShareExtension/BuddyShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.$(BUDDY_BUNDLE_PREFIX).buddy
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Buddy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BuddyAppGroup: group.$(BUDDY_BUNDLE_PREFIX).buddy
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 6
+              NSExtensionActivationSupportsFileWithMaxCount: 6
+
+schemes:
+  Buddy:
+    build:
+      targets:
+        Buddy: all
+    run:
+      config: Debug
+    archive:
+      config: Release
