@@ -2,3 +2,12 @@ __pycache__/
 *.pyc
 *.gguf
 .venv/
+
+# iOS port
+ios/BuddyCore/.build/
+ios/**/.build/
+ios/*.xcodeproj/
+ios/Vendor/
+ios/build/
+*.xcuserstate
+DerivedData/
