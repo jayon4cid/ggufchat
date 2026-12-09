@@ -27,11 +27,8 @@ jobs:
         working-directory: ios/BuddyCore
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Fetch llama.cpp
-        run: ./scripts/fetch-llama.sh
-        working-directory: ios
       - name: Generate project
-        run: BUDDY_WITH_LLAMA=YES ./scripts/bootstrap.sh
+        run: ./scripts/bootstrap.sh
         working-directory: ios
       - name: Build
         working-directory: ios

@@ -52,9 +52,6 @@ struct AgentsSettings: View {
                 Button("Add a service", systemImage: "plus") { adding = true }
             }
             Section {
-                NavigationLink("On-device models") { LocalModelsView() }
-            } footer: { Text("Small models that run on this iPhone with llama.cpp: nothing leaves the phone. They are slower and less capable.") }
-            Section {
                 Picker("Reviewer service", selection: Binding(get: { app.state.settings.reviewerConnectionID }, set: { app.state.settings.reviewerConnectionID = $0; app.saveState() })) {
                     Text("Automatic").tag(UUID?.none)
                     ForEach(app.state.connections) { Text($0.name).tag(Optional($0.id)) }
@@ -74,7 +71,6 @@ extension AgentEngine {
     var key: String {
         switch self {
         case .service(let id): return id.uuidString
-        case .onDevice(let id): return "local-" + id.uuidString
         }
     }
 }
@@ -179,82 +175,6 @@ struct ConnectionDetail: View {
                 }
             }
             .navigationTitle(c.name)
-        }
-    }
-}
-
-struct LocalModelsView: View {
-    @Environment(AppModel.self) private var app
-    @State private var dl = ModelDownloader.shared
-    @State private var importing = false
-    @State private var note = ""
-
-    var body: some View {
-        List {
-            Section {
-                Text("This iPhone has \(ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory)) of memory. Models larger than half of it may not start.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                #if !canImport(llama)
-                Text("This build has no llama.cpp: on-device models can be downloaded but not run.").font(.footnote).foregroundStyle(.orange)
-                #endif
-            }
-            Section("Catalog") {
-                ForEach(LocalModelCatalog.entries, id: \.file) { e in
-                    let have = app.state.localModels.first { $0.fileName == e.file }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(e.name).font(.headline)
-                            Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text("\(e.notes) · \(e.license)").font(.caption).foregroundStyle(.secondary)
-                        if LocalModelCatalog.mayNotStart(sizeBytes: e.size, physicalMemory: ProcessInfo.processInfo.physicalMemory) {
-                            Text("Probably too large for this iPhone.").font(.caption).foregroundStyle(.orange)
-                        }
-                        if let m = have {
-                            if let p = dl.progress[m.id] {
-                                ProgressView(value: p)
-                                Button("Cancel", role: .destructive) { dl.cancel(m.id) }
-                            } else if m.downloaded {
-                                Label("Downloaded", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green)
-                            } else {
-                                Button("Download") { dl.download(m) }
-                            }
-                            if let s = dl.status[m.id], s != "Ready" { Text(s).font(.caption) }
-                        } else {
-                            Button("Download") {
-                                let m = e.makeModel()
-                                app.state.localModels.append(m); app.saveState()
-                                dl.download(m)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            Section("On this iPhone") {
-                ForEach(app.state.localModels.filter(\.downloaded)) { m in
-                    VStack(alignment: .leading) {
-                        Text(m.name)
-                        Text(ByteCountFormatter.string(fromByteCount: m.sizeBytes, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .onDelete { idx in
-                    let list = app.state.localModels.filter(\.downloaded)
-                    for i in idx {
-                        let m = list[i]
-                        try? FileManager.default.removeItem(at: app.store.modelURL(m))
-                        app.state.localModels.removeAll { $0.id == m.id }
-                    }
-                    app.saveState()
-                }
-                Button("Add a .gguf from Files", systemImage: "square.and.arrow.down") { importing = true }
-                if !note.isEmpty { Text(note).font(.footnote) }
-            }
-        }
-        .navigationTitle("On-device models")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "gguf") ?? .data]) { r in
-            if case .success(let u) = r { Task { note = "Checking…"; note = await dl.importFile(u) } }
         }
     }
 }

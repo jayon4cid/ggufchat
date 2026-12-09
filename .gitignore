@@ -7,7 +7,6 @@ __pycache__/
 ios/BuddyCore/.build/
 ios/**/.build/
 ios/*.xcodeproj/
-ios/Vendor/
 ios/build/
 *.xcuserstate
 DerivedData/

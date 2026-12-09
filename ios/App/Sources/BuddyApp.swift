@@ -96,7 +96,7 @@ struct ConsentSheet: View {
                     Text("Send chats to \(request.serviceName)?").font(.title2.bold())
                     Text("To answer, Buddy sends \(request.serviceName) what you write in chats that use it, the files and photos you attach, and the results of the steps Buddy takes for you (for example a web page it read, your calendar events or contacts it looked up when you asked).")
                     Text("\(request.serviceName) handles this data under its own privacy policy and your account with it. Buddy itself has no server and collects nothing.")
-                    Text("You can change this any time in Settings → Agents and models, and use an on-device model to keep chats on this iPhone.").foregroundStyle(.secondary)
+                    Text("You can change this any time in Settings → Agents and models. A server on your own network (Ollama, LM Studio) keeps chats off the internet.").foregroundStyle(.secondary)
                 }.padding()
             }
             .safeAreaInset(edge: .bottom) {

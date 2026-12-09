@@ -5,7 +5,6 @@ import BuddyCore
 struct StoredState: Codable {
     var settings = AppSettings()
     var connections: [ServiceConnection] = []
-    var localModels: [LocalModel] = []
     var mcpServers: [MCPServerConfig] = []
     var schedules: [TaskSchedule] = []
     var scheduledMessages: [ScheduledMessage] = []
@@ -42,7 +41,6 @@ final class Store {
     let chatsDir: URL
     let attachmentsDir: URL
     let workspace: URL
-    let modelsDir: URL
     private let encoder: JSONEncoder = {
         let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e
     }()
@@ -55,14 +53,9 @@ final class Store {
         root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Buddy", isDirectory: true)
         chatsDir = root.appendingPathComponent("chats", isDirectory: true)
         attachmentsDir = root.appendingPathComponent("attachments", isDirectory: true)
-        modelsDir = root.appendingPathComponent("models", isDirectory: true)
         // The workspace is in Documents, so it shows in the Files app (On My iPhone → Buddy).
         workspace = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Workspace", isDirectory: true)
-        for d in [root, chatsDir, attachmentsDir, modelsDir, workspace] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
-        // Models are large and can be downloaded again: keep them out of iCloud backups.
-        var m = modelsDir
-        var rv = URLResourceValues(); rv.isExcludedFromBackup = true
-        try? m.setResourceValues(rv)
+        for d in [root, chatsDir, attachmentsDir, workspace] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
     }
 
     var stateURL: URL { root.appendingPathComponent("state.json") }
@@ -109,5 +102,4 @@ final class Store {
         return a
     }
 
-    func modelURL(_ m: LocalModel) -> URL { modelsDir.appendingPathComponent(m.fileName) }
 }

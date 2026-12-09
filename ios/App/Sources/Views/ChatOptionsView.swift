@@ -31,7 +31,7 @@ struct ChatOptionsView: View {
                     }
                     Section {
                         Toggle("Lite mode", isOn: Binding(get: { chat.lite }, set: { v in app.update(chatID) { $0.lite = v } }))
-                    } footer: { Text("A shorter prompt and fewer tools, for small or on-device models.") }
+                    } footer: { Text("A shorter prompt and fewer tools, for small models (for example on your own server).") }
                     Section("Tools in this chat") {
                         ForEach(ToolCatalog.groups, id: \.name) { g in
                             Toggle(g.name, isOn: Binding(

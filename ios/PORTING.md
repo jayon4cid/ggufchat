@@ -8,7 +8,6 @@ The source was `app.buddy.assistant` (signed APK): the Android code, its bundled
 |---|---|
 | AccessibilityService that reads and taps other apps' screens | No public API for this. Guideline **2.5.1** (public APIs only) and the app sandbox. |
 | Built-in Linux (proot Alpine) and installing Claude Code, Codex, opencode and other CLIs | Apps may not download or run code that adds or changes features (**2.5.2**). Also no `fork`/`exec` on iOS. |
-| SSH computers (`run_on_computer`), Claude Code / Codex on a computer, Remote Control | Left out by choice: this port has no SSH. |
 | Self-update / installer | **2.5.2**, and updates come only through the App Store. |
 | Background mode over wireless adb with a virtual display | No adb, no virtual displays, no screen control. |
 | Reading notifications (NotificationListener), SMS and call log | No API for this. |
@@ -16,13 +15,21 @@ The source was `app.buddy.assistant` (signed APK): the Android code, its bundled
 | Other devices: chats in a browser over Tailscale | Same reason. A long-lived server isn't possible. |
 | WRITE_SECURE_SETTINGS, battery-optimization exemptions | No equivalent. |
 
+## Left out by choice
+
+The port is built around people bringing their own API key.
+
+| Android Buddy | Why it was dropped |
+|---|---|
+| SSH computers (`run_on_computer`), Claude Code / Codex on a computer, Remote Control | No SSH in this port. |
+| On-device GGUF models (llama.cpp: Gemma 4, Qwen 3.5…) | Phone-sized models are unreliable at multi-step tool use. They also need gigabytes of downloads, special memory entitlements and heavy maintenance. A server on your own network (Ollama, LM Studio, llama.cpp server) is still supported for private use. |
+
 ## What each feature became
 
 | Android Buddy | Buddy for iOS |
 |---|---|
-| **Agents**: Claude Code, Codex and others in Buddy's Linux | **Native agent loop** in Swift (`AgentRunner`) with the same approval rules and confirm/ask tools, driving the services and on-device models below. |
+| **Agents**: Claude Code, Codex and others in Buddy's Linux | **Native agent loop** in Swift (`AgentRunner`) with the same approval rules and confirm/ask tools, driving the services below. |
 | API keys and servers (Anthropic, OpenAI, OpenRouter, Google, DeepSeek, Mistral, xAI, Groq, Cerebras, Ollama, LM Studio, llama.cpp) | The same list. Anthropic Messages and OpenAI-style Chat Completions with streaming and tools. Keys live in the Keychain, on this device only. |
-| On-device GGUF models (Gemma 4 E2B/E4B, Qwen3.5 2B/4B…) | llama.cpp XCFramework on Metal, with the same model catalog (Hugging Face sizes and SHA-256 checked) and the same GGUF limits. Tool calls go through the prompt (`<tool_call>`). Lite mode. Needs the increased-memory-limit entitlement. |
 | Using the phone (tap, type, read screens) | **Sanctioned APIs**:<br>• Shortcuts you register (x-callback-url, the result comes back)<br>• Messages and Mail compose sheets (you tap Send)<br>• EventKit<br>• AlarmKit (iOS 26) or notifications<br>• Contacts<br>• CoreLocation (asks each time)<br>• Camera<br>• Apple Music<br>• Clipboard<br>• Share sheet<br>• Open links and apps |
 | Background Chromium browser | In-app **WKWebView browser** that agents read, click and type in. You can watch it and sign in. It never types passwords, one-time codes or card fields. |
 | The floating bubble and “Using your phone” | **Live Activity / Dynamic Island** with the current step, “Needs you” and **Stop**. |
@@ -56,6 +63,6 @@ The source was `app.buddy.assistant` (signed APK): the Android code, its bundled
 
 1. **License and name.** The upstream license couldn't be confirmed from the APK. Buddy is published on GitHub and F-Droid, so it is probably free software. Check the license before shipping a port, and either get permission to use the name “Buddy” and its look or rename the app (Guideline **4.1**, and trademark).
 2. **Age rating.** Apple's age questionnaire asks about AI chat. Chats go to services you choose and are unfiltered, so expect 13+ or 18+ depending on your answers.
-3. **App Review demo.** Reviewers need a working agent. Provide a test API key in the review notes, or say that the on-device model can be downloaded. Explain the Shortcuts automations (message rules and events) in the notes.
+3. **App Review demo.** Reviewers need a working agent. Provide a test API key in the review notes (a low-limit key for a cheap model is enough), and keep it working through every review. Explain the Shortcuts automations (message rules and events) in the notes.
 4. **Report address.** Set `BUDDY_REPORT_EMAIL`.
 5. **Linking to key pages.** “Get a key” links to providers' own sites. Buddy sells nothing, so Guideline 3.1.1 shouldn't apply. Remove the links if review objects.

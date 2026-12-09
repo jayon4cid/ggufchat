@@ -34,11 +34,6 @@ final class Engines {
             guard c.enabled else { throw EngineError.missing("\(c.name) is switched off (Settings → Agents and models → \(c.name) → Use this service).") }
             guard let m = chosen ?? c.defaultModel ?? c.models.first?.id else { throw LLMError.noModel }
             return BuiltProvider(provider: provider(for: c), model: m, maxTokens: 8192, lite: false, isLocal: c.isPrivate)
-        case .onDevice(let id):
-            guard let lm = app.state.localModels.first(where: { $0.id == id }), lm.downloaded else {
-                throw EngineError.missing("That model isn't downloaded. Settings → Agents and models → Models on this iPhone.")
-            }
-            return BuiltProvider(provider: LocalLLMProvider(path: app.store.modelURL(lm).path), model: lm.name, maxTokens: 1024, lite: true, isLocal: true)
         }
     }
 
@@ -83,30 +78,3 @@ final class Engines {
         return (models, lines.joined(separator: "\n"))
     }
 }
-
-/// A GGUF model on this iPhone, through llama.cpp. Tools go in the prompt (PromptToolFormat).
-struct LocalLLMProvider: LLMProvider {
-    let path: String
-
-    func stream(_ req: LLMRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        AsyncThrowingStream { cont in
-            let task = Task {
-                do {
-                    let turns = PromptToolFormat.flatten(system: req.system, messages: req.messages, tools: req.tools)
-                    let st = ToolCallHoldback()
-                    try await LlamaEngine.shared.generate(path: path, turns: turns, maxTokens: req.maxTokens) { piece in
-                        for out in st.take(piece) { cont.yield(.textDelta(out)) }
-                    }
-                    if let rest = st.flush() { cont.yield(.textDelta(rest)) }
-                    let full = st.full
-                    let parsed = PromptToolFormat.parse(full)
-                    for (i, c) in parsed.calls.enumerated() { cont.yield(.toolCall(id: "local_\(i)_\(UUID().uuidString.prefix(6))", name: c.name, input: c.input)) }
-                    cont.yield(.stop(reason: parsed.calls.isEmpty ? "end_turn" : "tool_use"))
-                    cont.finish()
-                } catch { cont.finish(throwing: error) }
-            }
-            cont.onTermination = { _ in task.cancel() }
-        }
-    }
-}
-

@@ -1,18 +1,18 @@
 # Buddy for iOS
 
-An iPhone port of the Buddy Android agent app (`app.buddy.assistant`). It does as much of what the APK does as Apple's App Store rules allow. [PORTING.md](PORTING.md) maps every Android feature to what it became here, and explains why.
+An iPhone port of the Buddy Android agent app (`app.buddy.assistant`), built around bringing your own API key. It does as much of what the APK does as Apple's App Store rules allow. [PORTING.md](PORTING.md) maps every Android feature to what it became here, and explains why.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `BuddyCore/` | Swift package, platform-independent: providers (Anthropic, OpenAI-style), agent loop, approval policy, smart reviewer, MCP client, schedules, message rules, routines, skills, GGUF reader and limits, backup/restore, Markdown, search. **Builds and tests on Linux and macOS.** |
-| `App/Sources/` | The iOS app (SwiftUI): model, engines (services, llama.cpp), tools, system integration (notifications, Live Activities, background, voice, App Intents), views. |
+| `BuddyCore/` | Swift package, platform-independent: providers (Anthropic, OpenAI-style), agent loop, approval policy, smart reviewer, MCP client, schedules, message rules, routines, skills, backup/restore, Markdown, search. **Builds and tests on Linux and macOS.** |
+| `App/Sources/` | The iOS app (SwiftUI): model, engines (services), tools, system integration (notifications, Live Activities, background, voice, App Intents), views. |
 | `Shared/` | Code for the app and its extensions (App Group, Live Activity attributes, intents). |
 | `Widgets/` | Widget extension: Live Activity / Dynamic Island with Stop, Control Center “Talk to Buddy”. |
 | `ShareExtension/` | “Share to Buddy” from any app. |
 | `project.yml` | XcodeGen spec (the `.xcodeproj` is generated, not committed). |
-| `scripts/` | `bootstrap.sh` (generate the project), `fetch-llama.sh` (llama.cpp XCFramework). |
+| `scripts/` | `bootstrap.sh` (generate the project). |
 
 ## Build
 
@@ -21,8 +21,7 @@ Requires Xcode 26 (iOS 26 SDK; App Store uploads need it) and XcodeGen. The app 
 ```sh
 cd ios
 brew install xcodegen
-./scripts/fetch-llama.sh                      # optional: on-device models (llama.cpp b13119 by default)
-BUDDY_WITH_LLAMA=YES ./scripts/bootstrap.sh   # or just ./scripts/bootstrap.sh without llama.cpp
+./scripts/bootstrap.sh
 open Buddy.xcodeproj
 ```
 
@@ -36,23 +35,18 @@ BUDDY_REPORT_EMAIL = support@yourdomain
 
 ### Capabilities to enable
 
-Turn these on for the App ID in the developer portal; Xcode does it automatically with automatic signing:
-
-- App Groups: `group.<prefix>.buddy`, for the app, widgets and share extension.
-- Increased Memory Limit and Extended Virtual Addressing, for on-device models.
+Turn on App Groups (`group.<prefix>.buddy`) for the app, widgets and share extension. Xcode does it automatically with automatic signing.
 
 ### Tests
 
 ```sh
-cd ios/BuddyCore && swift test     # 48 tests; runs on Linux too
+cd ios/BuddyCore && swift test     # 42 tests; runs on Linux too
 ```
 
 ## Status: what was checked
 
-- **BuddyCore** builds and passes all 48 tests with Swift 6.2.3 on Linux.
-- **App, widget and share extension** were written against Apple's documentation and the exact versions of the dependencies:
-  - llama.cpp `include/llama.h` at b13119.
-  - AlarmKit and BackgroundTasks from the iOS 26 docs.
+- **BuddyCore** builds and passes all 42 tests with Swift 6.2.3 on Linux.
+- **App, widget and share extension** were written against Apple's documentation, including AlarmKit and BackgroundTasks from the iOS 26 docs. There are no third-party dependencies.
 
   Every file passes the Swift parser. They have **not been compiled against the iOS SDK**, because this was written without a Mac. Expect a short round of compiler fixes on the first Xcode build. `.github/workflows/ios.yml` runs that build on a macOS runner.
-- Not tested on a device: background behavior, notification actions, Live Activities, Shortcuts callbacks and llama.cpp speed.
+- Not tested on a device: background behavior, notification actions, Live Activities, and Shortcuts callbacks.

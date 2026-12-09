@@ -1,6 +1,0 @@
-# Included by project.yml when BUDDY_WITH_LLAMA=YES (after scripts/fetch-llama.sh).
-targets:
-  Buddy:
-    dependencies:
-      - framework: Vendor/llama.xcframework
-        embed: true

@@ -1,10 +1,6 @@
 # Buddy for iOS. Generate the Xcode project with XcodeGen:  ./scripts/bootstrap.sh
 # Set your own bundle prefix and team in Config/Local.xcconfig (see Config/Base.xcconfig).
 name: Buddy
-include:
-  # On-device models: run scripts/fetch-llama.sh first, then generate with BUDDY_WITH_LLAMA=YES.
-  - path: llama.yml
-    enable: ${BUDDY_WITH_LLAMA}
 options:
   deploymentTarget:
     iOS: "18.0"
@@ -49,9 +45,6 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.$(BUDDY_BUNDLE_PREFIX).buddy
-        # On-device models need more than the default memory limit.
-        com.apple.developer.kernel.increased-memory-limit: true
-        com.apple.developer.kernel.extended-virtual-addressing: true
     info:
       path: App/Info.plist
       properties:
@@ -89,7 +82,7 @@ targets:
         NSAppleMusicUsageDescription: Buddy plays music from your Apple Music library when you ask.
         NSAlarmKitUsageDescription: Buddy sets alarms and timers when you ask.
         NSPhotoLibraryAddUsageDescription: Buddy saves images you ask it to save.
-        NSLocalNetworkUsageDescription: Buddy connects to AI servers on your network that you add (Ollama, LM Studio, llama.cpp).
+        NSLocalNetworkUsageDescription: Buddy connects to AI servers on your network that you add (Ollama, LM Studio, llama.cpp server).
 
   BuddyWidgets:
     type: app-extension

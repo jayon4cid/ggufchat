@@ -14,12 +14,11 @@ struct OnboardingView: View {
                 card(1, "hand.raised", "You stay in charge",
                      "Before anything is sent, posted, bought or deleted, Buddy shows you a card and waits. Messages and emails open in Apple's own sheet: you tap Send.")
                 card(2, "cpu", "Pick the brain",
-                     "Use your own key for Anthropic, OpenAI, OpenRouter, Google and others, a server on your network, or a small model on this iPhone.")
+                     "Bring your own key for Anthropic, OpenAI, OpenRouter, Google and others, or use a server on your own network.")
                 VStack(spacing: 16) {
                     Image(systemName: "key").font(.system(size: 54)).foregroundStyle(.tint)
                     Text("Add your first agent").font(.title.bold())
                     Button("Add a service with a key") { adding = true }.buttonStyle(.borderedProminent)
-                    NavigationLink("Or download an on-device model") { LocalModelsView() }
                     Button("Allow notifications for approvals") { Task { _ = await Notifications.shared.requestPermission() } }
                     Button("Start using Buddy") { app.state.settings.onboardingDone = true; app.saveState() }
                         .buttonStyle(.bordered).padding(.top)

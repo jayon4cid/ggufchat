@@ -112,7 +112,7 @@ struct ChatsView: View {
     }
 }
 
-/// A new chat: pick the agent (a service or an on-device model).
+/// A new chat: pick the service and model.
 struct NewChatSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -155,9 +155,6 @@ struct EnginePicker: View {
             ForEach(app.state.connections.filter(\.enabled)) { c in
                 Text(c.name).tag(Optional(AgentEngine.service(connectionID: c.id)))
             }
-            ForEach(app.state.localModels.filter(\.downloaded)) { m in
-                Text("\(m.name) · on this iPhone").tag(Optional(AgentEngine.onDevice(modelID: m.id)))
-            }
         }
         .onChange(of: engine) { _, e in model = e.flatMap(app.defaultModel(for:)) }
         if case .service(let id) = engine, let c = app.state.connections.first(where: { $0.id == id }) {
@@ -169,7 +166,7 @@ struct EnginePicker: View {
                 Picker("Model", selection: $model) { ForEach(list, id: \.self) { Text($0).tag(Optional($0)) } }
             }
         }
-        if app.state.connections.isEmpty && app.state.localModels.isEmpty {
+        if app.state.connections.isEmpty {
             Text("Add an agent first in Settings → Agents and models.").foregroundStyle(.secondary)
         }
     }

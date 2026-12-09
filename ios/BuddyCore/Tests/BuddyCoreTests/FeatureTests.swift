@@ -136,40 +136,6 @@ final class TextTests: XCTestCase {
         let t = HTMLText.extract("<html><head><title>x</title><script>var a=1</script></head><body><h1>Hi&amp;bye</h1><p>One<br>Two <a href=\"https://x.y\">link</a></p><ul><li>A</li></ul></body></html>")
         XCTAssertEqual(t, "Hi&bye\nOne\nTwo link (https://x.y)\n• A")
     }
-
-    func testPromptToolParse() {
-        let (text, calls) = PromptToolFormat.parse("Let me check.\n<tool_call>\n{\"name\": \"device_info\", \"arguments\": {\"what\": \"battery\"}}\n</tool_call>")
-        XCTAssertEqual(text, "Let me check.")
-        XCTAssertEqual(calls.count, 1); XCTAssertEqual(calls[0].name, "device_info"); XCTAssertEqual(calls[0].input, ["what": "battery"])
-        XCTAssertEqual(PromptToolFormat.parse("{\"name\":\"x\",\"arguments\":{}}").calls.first?.name, "x")
-        let flat = PromptToolFormat.flatten(system: "S", messages: [.user("hi"), LLMMessage(role: .assistant, blocks: [.toolUse(id: "1", name: "t", input: [:])]),
-                                                                    LLMMessage(role: .user, blocks: [.toolResult(toolUseID: "1", text: "r", images: [], isError: false)])],
-                                            tools: [ToolSpec(name: "t", description: "d", inputSchema: Schema.object(["a": Schema.string("x")], required: ["a"]))])
-        XCTAssertEqual(flat.map(\.role), ["system", "user", "assistant", "user"])
-        XCTAssertTrue(flat[0].content.contains("- t: d"))
-        XCTAssertEqual(flat[3].content, "<tool_response>\nr\n</tool_response>")
-    }
-
-    func testToolCallHoldback() {
-        let h = ToolCallHoldback()
-        var out: [String] = []
-        for p in ["Hello <", "b>", " ok <tool", "_call>{\"name\":\"x\"", "}</tool_call>"] { out += h.take(p) }
-        XCTAssertEqual(out.joined(), "Hello <b> ok ")
-        XCTAssertNil(h.flush())
-        XCTAssertTrue(h.full.hasSuffix("</tool_call>"))
-        let h2 = ToolCallHoldback()
-        XCTAssertEqual(h2.take("a <to").joined(), "a ")
-        XCTAssertEqual(h2.flush(), "<to")
-    }
-
-    func testChatTitleAndTrim() {
-        XCTAssertEqual(Chat.title(from: "  Book a table\nfor two"), "Book a table")
-        var c = Chat()
-        c.history = [.user("a"), LLMMessage(role: .assistant, blocks: [.toolUse(id: "1", name: "x", input: [:])]),
-                     LLMMessage(role: .user, blocks: [.toolResult(toolUseID: "1", text: "", images: [], isError: false)]), .assistant("b"), .user("c"), .assistant("d")]
-        c.trimHistory(maxMessages: 4)
-        XCTAssertEqual(c.history.first, .user("c"))
-    }
 }
 
 final class BackupTests: XCTestCase {
@@ -196,70 +162,6 @@ final class BackupTests: XCTestCase {
         XCTAssertNil(r.chats[0].engine)   // that service isn't on this phone
         XCTAssertTrue(r.rules[0].pausedByRestore)
         XCTAssertEqual(r.rules[0].approval, .ask)
-    }
-}
-
-final class GGUFTests: XCTestCase {
-    /// Writes a minimal GGUF v3 header with the given metadata.
-    func writeGGUF(_ kv: [(String, UInt32, Data)], extraBytes: Int = 0) throws -> String {
-        var d = Data("GGUF".utf8)
-        func u32(_ v: UInt32) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-        func u64(_ v: UInt64) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-        func str(_ s: String) -> Data { u64(UInt64(s.utf8.count)) + Data(s.utf8) }
-        d += u32(3) + u64(0) + u64(UInt64(kv.count))
-        for (k, t, v) in kv { d += str(k) + u32(t) + v }
-        d += Data(count: extraBytes)
-        let p = FileManager.default.temporaryDirectory.appendingPathComponent("t-\(UUID()).gguf").path
-        try d.write(to: URL(fileURLWithPath: p))
-        return p
-    }
-    func u32(_ v: UInt32) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-    func u64(_ v: UInt64) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
-    func str(_ s: String) -> Data { u64(UInt64(s.utf8.count)) + Data(s.utf8) }
-
-    func testReadsMetadataAndSkipsVocab() throws {
-        var tokens = u32(8) + u64(3)
-        for t in ["<s>", "a", "bb"] { tokens += str(t) }
-        let path = try writeGGUF([
-            ("general.architecture", 8, str("llama")),
-            ("general.file_type", 4, u32(15)),
-            ("tokenizer.ggml.tokens", 9, tokens),
-            ("llama.block_count", 4, u32(16)),
-            ("llama.attention.head_count", 4, u32(32)),
-            ("llama.attention.head_count_kv", 9, u32(4) + u64(2) + u32(8) + u32(4)),
-            ("llama.embedding_length", 4, u32(2048)),
-            ("llama.context_length", 4, u32(131072)),
-            ("tokenizer.chat_template", 8, str("{{ messages }}")),
-        ])
-        let md = try GGUFReader.read(path: path)
-        XCTAssertEqual(md.architecture, "llama")
-        XCTAssertEqual(md.fileType, 15)
-        XCTAssertEqual(md.int("llama.attention.head_count_kv"), 8)   // per-layer array: the largest
-        XCTAssertEqual(md.values["tokenizer.ggml.tokens"], .otherArray(count: 3))
-        XCTAssertEqual(md.chatTemplate, "{{ messages }}")
-        XCTAssertEqual(try GGUFPolicy.check(metadata: md, fileBytes: 800_000_000), "Q4_K_M")
-        // 16 layers * 8 kv heads * (64+64) * 2 bytes
-        XCTAssertEqual(GGUFPolicy.kvBytesPerToken(md, kv: .f16), 16 * 8 * 128 * 2)
-        let plan = try GGUFPolicy.planMemory(md, fileBytes: 800_000_000, wantContext: 4096, availableBytes: 3 * 1024 * 1024 * 1024)
-        XCTAssertEqual(plan.context, 4096); XCTAssertEqual(plan.kv, .f16); XCTAssertFalse(plan.reduced)
-        XCTAssertThrowsError(try GGUFPolicy.planMemory(md, fileBytes: 800_000_000, availableBytes: 1_000_000_000))
-    }
-
-    func testPolicyRejects() throws {
-        let f16 = try GGUFReader.read(path: try writeGGUF([("general.file_type", 4, u32(1))]))
-        XCTAssertEqual(try? GGUFPolicy.check(metadata: f16, fileBytes: 1), nil)
-        let q8 = try GGUFReader.read(path: try writeGGUF([("general.file_type", 4, u32(7))]))
-        XCTAssertNoThrow(try GGUFPolicy.check(metadata: q8, fileBytes: 1_000_000_000))
-        XCTAssertThrowsError(try GGUFPolicy.check(metadata: q8, fileBytes: 4_900_000_000))
-        XCTAssertThrowsError(try GGUFPolicy.check(metadata: q8, fileBytes: 6_000_000_000))
-        XCTAssertThrowsError(try GGUFReader.read(path: "/dev/null"))
-    }
-
-    func testCatalogMatchesBuddyList() {
-        XCTAssertEqual(LocalModelCatalog.entries.prefix(4).map(\.name), ["Gemma 4 E2B", "Gemma 4 E4B", "Qwen3.5 2B", "Qwen3.5 4B"])
-        XCTAssertTrue(LocalModelCatalog.entries.allSatisfy { $0.sha256.count == 64 && $0.url.hasPrefix("https://huggingface.co/") })
-        XCTAssertTrue(LocalModelCatalog.mayNotStart(sizeBytes: 4_977_171_584, physicalMemory: 8 * 1_073_741_824))
-        XCTAssertFalse(LocalModelCatalog.mayNotStart(sizeBytes: 1_280_835_840, physicalMemory: 6 * 1_073_741_824))
     }
 }
 

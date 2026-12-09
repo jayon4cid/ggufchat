@@ -478,12 +478,6 @@ enum Diagnostics {
         lines.append("Notifications: \(n.authorizationStatus == .authorized ? "on" : "off")")
         lines.append("Live Activities: \(LiveActivities.shared.enabled ? "on" : "off")")
         lines.append("Services: \(app.state.connections.count) (\(app.state.connections.filter(\.hasKey).count) with keys)")
-        lines.append("On-device models: \(app.state.localModels.filter(\.downloaded).count)")
-        #if canImport(llama)
-        lines.append("llama.cpp: built in")
-        #else
-        lines.append("llama.cpp: not in this build")
-        #endif
         lines.append("Memory: \(ByteCountFormatter.string(fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory)), thermal: \(ProcessInfo.processInfo.thermalState.rawValue)")
         lines.append("MCP servers: \(app.state.mcpServers.count), skills: \(app.state.skills.count)")
         lines.append("Schedules: \(app.state.schedules.count), scheduled messages: \(app.state.scheduledMessages.count), rules: \(app.state.rules.count)")
@@ -512,7 +506,7 @@ struct PrivacyView: View {
             ## Privacy
             Buddy has no server and no account, and collects no data.
 
-            - **Chats** are stored on this iPhone. Chats that use an AI service are sent to that service, only after you agree, under its own privacy policy. On-device models keep everything on the iPhone.
+            - **Chats** are stored on this iPhone. Chats that use an AI service are sent to that service, only after you agree, under its own privacy policy. A server on your own network keeps chats off the internet.
             - **Keys** for services and MCP servers stay in the iPhone's Keychain, on this device only.
             - **What Buddy reads for a task** (a web page, calendar events, a contact, your location) is sent to the chat's AI service as part of that task, and only when a task needs it. Location is asked each time.
             - **Backups** are files you save yourself; they leave out keys and incognito chats.

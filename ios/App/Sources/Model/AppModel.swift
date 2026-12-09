@@ -110,7 +110,6 @@ final class AppModel {
         case .service(let id):
             if let m = state.settings.defaultModels[id.uuidString] { return m }
             return state.connections.first { $0.id == id }?.defaultModel
-        case .onDevice(let id): return state.localModels.first { $0.id == id }?.name
         }
     }
 
@@ -118,7 +117,6 @@ final class AppModel {
         guard let e else { return "No agent set up" }
         switch e {
         case .service(let id): return state.connections.first { $0.id == id }?.name ?? "Missing service"
-        case .onDevice(let id): return (state.localModels.first { $0.id == id }?.name ?? "Model") + " · on this iPhone"
         }
     }
 
@@ -128,7 +126,6 @@ final class AppModel {
         case .service(let id):
             guard let c = state.connections.first(where: { $0.id == id }), !c.isPrivate else { return nil }
             return (c.presetID + "|" + c.baseURL, c.name)
-        case .onDevice: return nil
         }
     }
 

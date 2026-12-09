@@ -4,8 +4,6 @@ import Foundation
 public enum AgentEngine: Codable, Hashable, Sendable {
     /// A service at an address (API key or a server of your own), driven by Buddy's own agent loop.
     case service(connectionID: UUID)
-    /// A GGUF model on this iPhone (llama.cpp).
-    case onDevice(modelID: UUID)
 }
 
 public struct Attachment: Codable, Hashable, Sendable, Identifiable {
@@ -256,20 +254,3 @@ public struct ServiceConnection: Codable, Hashable, Sendable, Identifiable {
     public var isPrivate: Bool { cost == .privateServer }
 }
 
-// MARK: models on this phone
-
-public struct LocalModel: Codable, Hashable, Sendable, Identifiable {
-    public var id: UUID
-    public var name: String
-    public var fileName: String
-    public var url: String
-    public var sizeBytes: Int64
-    public var license: String
-    public var notes: String
-    public var downloaded: Bool
-    public var sha256: String?
-    public init(id: UUID = UUID(), name: String, fileName: String, url: String, sizeBytes: Int64, license: String, notes: String = "") {
-        self.id = id; self.name = name; self.fileName = fileName; self.url = url; self.sizeBytes = sizeBytes
-        self.license = license; self.notes = notes; self.downloaded = false; self.sha256 = nil
-    }
-}
